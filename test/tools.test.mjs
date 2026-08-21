@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { Value } from "typebox/value";
 import { HerdrApiError } from "../dist/response.js";
-import { registerHerdrWorktreeTools } from "../dist/tools.js";
+import { OPERATION_FIELDS, registerHerdrWorktreeTools } from "../dist/tools.js";
 
 const repositoryRoot = "/virtual/repository";
 const worktreeRoot = "/virtual/worktrees/feature";
+const baseCommit = "0123456789abcdef0123456789abcdef01234567";
 
 const capability = {
   repository: { root: repositoryRoot, gitDir: `${repositoryRoot}/.git` },
@@ -13,11 +17,12 @@ const capability = {
   cache: "memory",
 };
 
-function worktreeInfo({ path, branch, workspace = null, linked = true }) {
+function worktreeInfo({ path, branch, workspace = null, linked = true, head = baseCommit }) {
   return {
     path,
     label: "repository",
     branch,
+    head,
     open_workspace_id: workspace,
     is_bare: false,
     is_detached: branch === null,
@@ -46,6 +51,8 @@ function createRunner({
   herdrExitCode = 0,
   missingRevision = false,
   invalidBranchName = false,
+  expandBranchTo,
+  resolvedCommit = baseCommit,
 } = {}) {
   const calls = [];
   let mutated = false;
@@ -53,12 +60,13 @@ function createRunner({
     calls.push([command, ...args]);
 
     if (command === "git") {
+      // Git echoes the branch name `--branch` resolved, which is not always the name asked for.
       if (args[0] === "check-ref-format") {
         return {
           command,
           args,
           exitCode: invalidBranchName ? 1 : 0,
-          stdout: "",
+          stdout: invalidBranchName ? "" : `${expandBranchTo ?? args[2]}\n`,
           stderr: "",
         };
       }
@@ -67,22 +75,23 @@ function createRunner({
           command,
           args,
           exitCode: missingRevision ? 1 : 0,
-          stdout: missingRevision ? "" : "0123456789abcdef0123456789abcdef01234567\n",
+          stdout: missingRevision ? "" : `${resolvedCommit}\n`,
           stderr: "",
         };
       }
       if (args[0] === "worktree" && args[1] === "list") {
+        assert.ok(args.includes("-z"), "the worktree list must be NUL separated");
         const listed = (mutated ? (gitWorktreesAfter ?? gitWorktrees) : gitWorktrees) ?? worktrees;
         const porcelain = listed
           .map((entry) =>
             [
               `worktree ${entry.path}`,
-              "HEAD 0123456789abcdef0123456789abcdef01234567",
+              `HEAD ${entry.head}`,
               entry.branch === null ? "detached" : `branch refs/heads/${entry.branch}`,
-            ].join("\n"),
+            ].join("\0"),
           )
-          .join("\n\n");
-        return { command, args, exitCode: 0, stdout: `${porcelain}\n\n`, stderr: "" };
+          .join("\0\0");
+        return { command, args, exitCode: 0, stdout: `${porcelain}\0\0`, stderr: "" };
       }
       throw new Error(`unexpected git call ${args.join(" ")}`);
     }
@@ -107,7 +116,7 @@ function createRunner({
         return {
           command,
           args,
-          exitCode: 0,
+          exitCode: herdrExitCode,
           stdout: envelope({
             type: "worktree_list",
             source: {
@@ -122,7 +131,7 @@ function createRunner({
           stderr: "",
         };
       }
-      return { command, args, exitCode: 0, stdout: envelope(herdrResult), stderr: "" };
+      return { command, args, exitCode: herdrExitCode, stdout: envelope(herdrResult), stderr: "" };
     }
 
     throw new Error(`unexpected command ${command}`);
@@ -642,4 +651,194 @@ test("a field inherited from the prototype is not read as a request field", asyn
     assert.match(error.message, /Operation create requires branch/u);
     return true;
   });
+});
+
+test("a branch shorthand is replaced by the branch Git resolved", async () => {
+  const { runner, calls } = createRunner({
+    expandBranchTo: "expanded",
+    herdrResult: {
+      ...createdResult,
+      worktree: worktreeInfo({ path: worktreeRoot, branch: "expanded", workspace: "w9" }),
+    },
+    gitWorktrees: [worktreeInfo({ path: repositoryRoot, branch: "main", linked: false })],
+    gitWorktreesAfter: [
+      worktreeInfo({ path: repositoryRoot, branch: "main", linked: false }),
+      worktreeInfo({ path: worktreeRoot, branch: "expanded" }),
+    ],
+  });
+  const { invoke } = registerWith(runner);
+
+  await invoke({ operation: "create", branch: "@{-1}" });
+
+  assert.deepEqual(herdrCalls(calls), [
+    ["worktree", "create", "--cwd", repositoryRoot, "--branch", "expanded", "--no-focus"],
+  ]);
+});
+
+test("a shorthand is checked against the worktrees under the branch it names", async () => {
+  const { runner, calls } = createRunner({
+    expandBranchTo: "feature",
+    gitWorktrees: [
+      worktreeInfo({ path: repositoryRoot, branch: "main", linked: false }),
+      worktreeInfo({ path: worktreeRoot, branch: "feature" }),
+    ],
+  });
+  const { invoke } = registerWith(runner);
+
+  await assert.rejects(
+    invoke({ operation: "create", branch: "@{-1}" }),
+    /"feature" is already checked out in a worktree/u,
+  );
+  assert.deepEqual(herdrCalls(calls), []);
+});
+
+test("a branch name Git does not print back is rejected", async () => {
+  const { runner, calls } = createRunner({ expandBranchTo: "" });
+  const { invoke } = registerWith(runner);
+
+  await assert.rejects(
+    invoke({ operation: "create", branch: "feature" }),
+    /did not expand to a safe branch name/u,
+  );
+  assert.deepEqual(herdrCalls(calls), []);
+});
+
+test("a value that could forge a line of Git output is rejected", async () => {
+  const { runner, calls } = createRunner();
+  const { invoke } = registerWith(runner);
+
+  const rejected = [
+    [
+      { operation: "create", branch: "feature", path: "/virtual/wt\nbranch refs/heads/main" },
+      /not a safe path/u,
+    ],
+    [{ operation: "create", branch: "feature\nbranch refs/heads/main" }, /not a safe branch name/u],
+    [{ operation: "create", branch: "feature", label: "sidebar\u202etxt" }, /single-line text/u],
+  ];
+  for (const [parameters, expected] of rejected) {
+    await assert.rejects(invoke(parameters), expected, JSON.stringify(parameters));
+  }
+  assert.deepEqual(herdrCalls(calls), []);
+});
+
+test("create fails when the base moved before Herdr made the worktree", async () => {
+  const moved = "9999999999999999999999999999999999999999";
+  const { runner } = createRunner({
+    resolvedCommit: moved,
+    herdrResult: createdResult,
+    gitWorktrees: [worktreeInfo({ path: repositoryRoot, branch: "main", linked: false })],
+    gitWorktreesAfter: [
+      worktreeInfo({ path: repositoryRoot, branch: "main", linked: false }),
+      worktreeInfo({ path: worktreeRoot, branch: "feature" }),
+    ],
+  });
+  const { invoke } = registerWith(runner);
+
+  await assert.rejects(
+    invoke({ operation: "create", branch: "feature", base: "main" }),
+    new RegExp(`base "main" was at ${moved}, but the new worktree is at "${baseCommit}"`, "u"),
+  );
+});
+
+test("a nonzero exit with no error field is not read as a success", async () => {
+  const { runner } = createRunner({ herdrExitCode: 1 });
+  const { invoke } = registerWith(runner);
+
+  await assert.rejects(
+    invoke({ operation: "list" }),
+    /unreadable response: a result with no error field and exit 1/u,
+  );
+});
+
+test("create at a caller-chosen path asks the user first", () => {
+  const { tool } = registerWith(createRunner().runner);
+
+  assert.equal(tool.approval({ operation: "create", branch: "feature" }), "exec");
+  assert.deepEqual(tool.approval({ operation: "create", branch: "feature", path: worktreeRoot }), {
+    tier: "exec",
+    policy: "prompt",
+    reason: "Creating a worktree at an explicit path writes to a directory the caller chose.",
+  });
+});
+
+test("create refuses a path inside the repository it comes from", async () => {
+  const { runner, calls } = createRunner();
+  const { invoke } = registerWith(runner);
+
+  for (const path of [`${repositoryRoot}/nested`, `${repositoryRoot}/.git/wt`]) {
+    await assert.rejects(
+      invoke({ operation: "create", branch: "feature", path }),
+      /is inside the (repository|Git directory)/u,
+      path,
+    );
+  }
+  assert.deepEqual(herdrCalls(calls), []);
+});
+
+test("create refuses a path that already holds files", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-herdr-worktree-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, "file");
+  await writeFile(file, "keep\n");
+
+  const { runner, calls } = createRunner();
+  const { invoke } = registerWith(runner);
+
+  await assert.rejects(
+    invoke({ operation: "create", branch: "feature", path: directory }),
+    /already exists and is not empty/u,
+  );
+  await assert.rejects(
+    invoke({ operation: "create", branch: "feature", path: file }),
+    /already exists and is not a directory/u,
+  );
+  assert.deepEqual(herdrCalls(calls), []);
+});
+
+test("the parser accepts exactly the fields the schema declares", () => {
+  const { tool } = registerWith(createRunner().runner);
+
+  for (const variant of tool.parameters.anyOf) {
+    const operation = variant.properties.operation.const;
+    const fields = OPERATION_FIELDS[operation];
+    assert.deepEqual(
+      [...fields.required, ...fields.optional].sort(),
+      Object.keys(variant.properties).sort(),
+      operation,
+    );
+    assert.deepEqual([...fields.required].sort(), [...variant.required].sort(), operation);
+  }
+});
+
+test("create accepts a path that is an empty directory", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-herdr-worktree-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { runner, calls } = createRunner({
+    herdrResult: {
+      ...createdResult,
+      worktree: worktreeInfo({ path: directory, branch: "feature", workspace: "w9" }),
+    },
+    gitWorktrees: [worktreeInfo({ path: repositoryRoot, branch: "main", linked: false })],
+    gitWorktreesAfter: [
+      worktreeInfo({ path: repositoryRoot, branch: "main", linked: false }),
+      worktreeInfo({ path: directory, branch: "feature" }),
+    ],
+  });
+  const { invoke } = registerWith(runner);
+
+  await invoke({ operation: "create", branch: "feature", path: directory });
+
+  assert.deepEqual(herdrCalls(calls), [
+    [
+      "worktree",
+      "create",
+      "--cwd",
+      repositoryRoot,
+      "--branch",
+      "feature",
+      "--path",
+      directory,
+      "--no-focus",
+    ],
+  ]);
 });

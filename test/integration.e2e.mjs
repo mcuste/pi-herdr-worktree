@@ -330,6 +330,25 @@ test("preconditions reject unsafe requests", { timeout: SCENARIO_TIMEOUT_MS }, a
     invoke({ operation: "create", branch: "ok", path: "relative" }),
     /must be an absolute path/u,
   );
+  await assert.rejects(
+    invoke({ operation: "create", branch: "ok", path: join(sandbox, "nested") }),
+    /is inside the repository/u,
+  );
+  const occupied = join(sandbox, "..", "occupied");
+  await mkdir(occupied);
+  await writeFile(join(occupied, "keep.txt"), "keep\n");
+  await assert.rejects(
+    invoke({ operation: "create", branch: "ok", path: occupied }),
+    /already exists and is not empty/u,
+  );
+  await assert.rejects(
+    invoke({
+      operation: "create",
+      branch: "ok",
+      path: `${join(sandbox, "..", "forged")}\nbranch refs/heads/main`,
+    }),
+    /is not a safe path/u,
+  );
   await assert.rejects(invoke({ operation: "open" }), /exactly one of path or branch/u);
   await assert.rejects(
     invoke({ operation: "remove", workspace_id: "w99" }),

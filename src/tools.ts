@@ -1,22 +1,28 @@
+import type { Stats } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
+import { isAbsolute, relative } from "node:path";
 import { type Static, type TSchema, Type } from "typebox";
 import {
+  hasParsedArgumentSyntax,
   MAX_BRANCH_NAME_LENGTH,
   MAX_LABEL_LENGTH,
   MAX_PATH_LENGTH,
   MAX_WORKSPACE_ID_LENGTH,
   type ParsedAbsolutePath,
   type ParsedArgumentValue,
+  type ParsedBase,
   type ParsedBranchName,
   type ParsedLabel,
   type ParsedRevision,
   type ParsedWorkspaceId,
   parseAbsolutePath,
+  parseBase,
   parseBranchName,
   parseLabel,
-  parseRevision,
   parseWorkspaceId,
 } from "./argument.js";
 import {
+  type GitRepository,
   type HerdrCapability,
   HerdrCapabilityResolver,
   HerdrUnavailableError,
@@ -38,7 +44,7 @@ import {
   type WorktreeOpenedResult,
   type WorktreeRemovedResult,
 } from "./response.js";
-import { findGitWorktree, readGitWorktrees } from "./worktree.js";
+import { findGitWorktree, type GitWorktreeEntry, readGitWorktrees } from "./worktree.js";
 
 const BranchName = Type.String({
   minLength: 1,
@@ -112,12 +118,31 @@ const HerdrWorktreeParameters = Type.Union([
 type HerdrWorktreeParameters = Static<typeof HerdrWorktreeParameters>;
 type HerdrWorktreeOperation = HerdrWorktreeParameters["operation"];
 
+/** The fields one operation accepts, typed against the schema so the two cannot drift. */
+type FieldsOf<TOperation extends HerdrWorktreeOperation> = keyof Extract<
+  HerdrWorktreeParameters,
+  { operation: TOperation }
+> &
+  string;
+
+interface RequestSchema<TOperation extends HerdrWorktreeOperation> {
+  readonly required: readonly FieldsOf<TOperation>[];
+  readonly optional: readonly FieldsOf<TOperation>[];
+}
+
+export const OPERATION_FIELDS: { readonly [K in HerdrWorktreeOperation]: RequestSchema<K> } = {
+  list: { required: ["operation"], optional: [] },
+  create: { required: ["operation", "branch"], optional: ["base", "path", "label", "focus"] },
+  open: { required: ["operation"], optional: ["path", "branch", "label", "focus"] },
+  remove: { required: ["operation", "workspace_id"], optional: ["force"] },
+};
+
 type ParsedOperation =
   | { readonly operation: "list" }
   | {
       readonly operation: "create";
       readonly branch: ParsedBranchName;
-      readonly base: ParsedRevision | undefined;
+      readonly base: ParsedBase | undefined;
       readonly path: ParsedAbsolutePath | undefined;
       readonly label: ParsedLabel | undefined;
       readonly focus: boolean;
@@ -135,33 +160,41 @@ type ParsedOperation =
       readonly force: boolean;
     };
 
-/** The complete set of `herdr` subcommands this extension is allowed to spawn. */
-const HERDR_SUBCOMMANDS = ["worktree"] as const;
+/** The only `herdr` subcommand this extension is allowed to spawn. */
+const HERDR_SUBCOMMAND = "worktree";
 
-const HERDR_ACTIONS = ["list", "create", "open", "remove"] as const;
+type HerdrAction = "list" | "create" | "open" | "remove";
 
-const HERDR_SWITCHES = ["--focus", "--no-focus", "--force"] as const;
+type HerdrSwitch = "--focus" | "--no-focus" | "--force";
 
-const HERDR_VALUE_OPTIONS = [
-  "--cwd",
-  "--branch",
-  "--base",
-  "--path",
-  "--label",
-  "--workspace",
-] as const;
+/** An option and its value, so a value can only travel under the option it was parsed for. */
+type HerdrOption =
+  | { readonly name: "--cwd"; readonly value: ParsedAbsolutePath }
+  | { readonly name: "--branch"; readonly value: ParsedBranchName }
+  | { readonly name: "--base"; readonly value: ParsedRevision }
+  | { readonly name: "--path"; readonly value: ParsedAbsolutePath }
+  | { readonly name: "--label"; readonly value: ParsedLabel }
+  | { readonly name: "--workspace"; readonly value: ParsedWorkspaceId };
 
-type HerdrArgument =
-  | (typeof HERDR_SUBCOMMANDS)[number]
-  | (typeof HERDR_ACTIONS)[number]
-  | (typeof HERDR_SWITCHES)[number]
-  | (typeof HERDR_VALUE_OPTIONS)[number]
-  | ParsedArgumentValue;
+interface HerdrCommand {
+  readonly action: HerdrAction;
+  readonly options: readonly HerdrOption[];
+  readonly switches: readonly HerdrSwitch[];
+}
 
-const subcommands: ReadonlySet<string> = new Set(HERDR_SUBCOMMANDS);
-const actions: ReadonlySet<string> = new Set(HERDR_ACTIONS);
-const switches: ReadonlySet<string> = new Set(HERDR_SWITCHES);
-const valueOptions: ReadonlySet<string> = new Set(HERDR_VALUE_OPTIONS);
+const ALLOWED_OPTIONS: Record<HerdrAction, readonly HerdrOption["name"][]> = {
+  list: ["--cwd"],
+  create: ["--cwd", "--branch", "--base", "--path", "--label"],
+  open: ["--cwd", "--branch", "--path", "--label"],
+  remove: ["--workspace"],
+};
+
+const ALLOWED_SWITCHES: Record<HerdrAction, readonly HerdrSwitch[]> = {
+  list: [],
+  create: ["--focus", "--no-focus"],
+  open: ["--focus", "--no-focus"],
+  remove: ["--force"],
+};
 
 interface TextContent {
   readonly type: "text";
@@ -261,7 +294,7 @@ type HerdrWorktreeToolDetails = ListDetails | OpenDetails | RemoveDetails;
 const repositoryQueues = new Map<string, Promise<void>>();
 
 async function withRepositoryLock<T>(
-  repositoryRoot: string,
+  repositoryRoot: ParsedAbsolutePath,
   signal: AbortSignal | undefined,
   operation: () => Promise<T>,
 ): Promise<T> {
@@ -314,33 +347,37 @@ function parseOperationFrom(args: unknown): HerdrWorktreeOperation | undefined {
   }
 }
 
-/** A request with known field names and values that are not parsed yet. */
-type RequestFields = Readonly<Record<string, unknown>>;
+/** The fields an operation declares, with values that are not parsed yet. */
+type RequestFields<TOperation extends HerdrWorktreeOperation> = Readonly<
+  Record<FieldsOf<TOperation>, unknown>
+>;
 
-function parseRequestFields(
+function parseRequestFields<TOperation extends HerdrWorktreeOperation>(
   parameters: unknown,
-  operation: HerdrWorktreeOperation,
-  required: readonly string[],
-  optionalFields: readonly string[],
-): RequestFields {
+  operation: TOperation,
+  fields: RequestSchema<TOperation>,
+): RequestFields<TOperation> {
   if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) {
     throw new Error(`Operation ${operation} requires an object request.`);
   }
   const entries = Object.entries(parameters);
   const present = entries.map(([field]) => field);
-  const allowed = [...required, ...optionalFields];
+  const allowed: readonly string[] = [...fields.required, ...fields.optional];
   const unexpected = present.filter((field) => !allowed.includes(field));
   if (unexpected.length > 0) {
     throw new Error(
       `Operation ${operation} does not accept ${unexpected.join(", ")}. Allowed fields: ${allowed.join(", ")}.`,
     );
   }
-  const missing = required.filter((field) => !present.includes(field));
+  const missing = fields.required.filter((field) => !present.includes(field));
   if (missing.length > 0) {
     throw new Error(`Operation ${operation} requires ${missing.join(", ")}.`);
   }
   // A null prototype, so an absent field cannot resolve to an inherited value.
-  return Object.assign(Object.create(null) as Record<string, unknown>, Object.fromEntries(entries));
+  return Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    Object.fromEntries(entries),
+  ) as RequestFields<TOperation>;
 }
 
 function parseFlag(raw: unknown, label: string): boolean {
@@ -374,20 +411,15 @@ async function parseOperation(
 
   switch (operation) {
     case "list":
-      parseRequestFields(parameters, operation, ["operation"], []);
+      parseRequestFields(parameters, operation, OPERATION_FIELDS[operation]);
       return { operation };
     case "create": {
-      const fields = parseRequestFields(
-        parameters,
-        operation,
-        ["operation", "branch"],
-        ["base", "path", "label", "focus"],
-      );
+      const fields = parseRequestFields(parameters, operation, OPERATION_FIELDS[operation]);
       return {
         operation,
         branch: await parseBranchName(runner, fields.branch, "branch", cwd, signal),
         base: await optionalAsync(fields.base, (raw) =>
-          parseRevision(runner, raw, "base", cwd, signal),
+          parseBase(runner, raw, "base", cwd, signal),
         ),
         path: optional(fields.path, (raw) => parseAbsolutePath(raw, "path")),
         label: optional(fields.label, (raw) => parseLabel(raw, "label")),
@@ -395,12 +427,7 @@ async function parseOperation(
       };
     }
     case "open": {
-      const fields = parseRequestFields(
-        parameters,
-        operation,
-        ["operation"],
-        ["path", "branch", "label", "focus"],
-      );
+      const fields = parseRequestFields(parameters, operation, OPERATION_FIELDS[operation]);
       const path = optional(fields.path, (raw) => parseAbsolutePath(raw, "path"));
       const branch = await optionalAsync(fields.branch, (raw) =>
         parseBranchName(runner, raw, "branch", cwd, signal),
@@ -417,12 +444,7 @@ async function parseOperation(
       };
     }
     case "remove": {
-      const fields = parseRequestFields(
-        parameters,
-        operation,
-        ["operation", "workspace_id"],
-        ["force"],
-      );
+      const fields = parseRequestFields(parameters, operation, OPERATION_FIELDS[operation]);
       return {
         operation,
         workspaceId: parseWorkspaceId(fields.workspace_id, "workspace_id"),
@@ -443,6 +465,16 @@ function approvalFor(args: unknown): ToolApprovalDecision {
       policy: "prompt",
       reason: "Removing a worktree deletes its checkout and closes its Herdr workspace.",
     };
+  }
+  // A caller-chosen path writes wherever it names, so the user decides. Otherwise Herdr picks.
+  if (operation === "create" && args && typeof args === "object") {
+    if (Reflect.get(args, "path") !== undefined) {
+      return {
+        tier: "exec",
+        policy: "prompt",
+        reason: "Creating a worktree at an explicit path writes to a directory the caller chose.",
+      };
+    }
   }
   if (operation) {
     return "exec";
@@ -487,48 +519,59 @@ function approvalDetails(args: unknown): readonly string[] | undefined {
 }
 
 /**
- * Last line of defence before spawning `herdr`: the subcommand and action are fixed, every
- * option is from a closed list, and every value was parsed to reject a leading `-`. Herdr
- * does not accept `--flag=value`, so values travel as separate arguments.
+ * Last line of defence before spawning `herdr`, kept although the types already make most of it
+ * impossible. Herdr does not accept `--flag=value`, so every value travels as its own argument.
  */
-function assertFixedArguments(args: readonly HerdrArgument[]): void {
-  const [subcommand, action] = args;
-  if (!subcommand || !subcommands.has(subcommand)) {
-    throw new Error(`Refusing to run an unknown Herdr subcommand: ${JSON.stringify(args[0])}.`);
-  }
-  if (!action || !actions.has(action)) {
+function buildHerdrArguments(command: HerdrCommand): readonly string[] {
+  if (!Object.hasOwn(ALLOWED_OPTIONS, command.action)) {
     throw new Error(
-      `Refusing to run an unknown Herdr worktree action: ${JSON.stringify(args[1])}.`,
+      `Refusing to run an unknown Herdr worktree action: ${JSON.stringify(command.action)}.`,
     );
   }
-  for (let index = 2; index < args.length; index += 1) {
-    const argument = args[index];
-    if (typeof argument !== "string" || !argument || argument.includes("\0")) {
-      throw new Error(`Refusing to pass an unsafe Herdr argument: ${JSON.stringify(argument)}.`);
+  const allowedOptions = ALLOWED_OPTIONS[command.action];
+  const allowedSwitches = ALLOWED_SWITCHES[command.action];
+  const args: string[] = [HERDR_SUBCOMMAND, command.action];
+  const used = new Set<string>();
+
+  for (const option of command.options) {
+    if (!allowedOptions.includes(option.name)) {
+      throw new Error(`Refusing to pass ${option.name} to ${command.action}.`);
     }
-    if (switches.has(argument)) {
-      continue;
+    if (used.has(option.name)) {
+      throw new Error(`Refusing to pass ${option.name} twice.`);
     }
-    if (valueOptions.has(argument)) {
-      const next = args[index + 1];
-      if (typeof next !== "string" || !next || next.startsWith("-") || next.includes("\0")) {
-        throw new Error(`Refusing to pass ${argument} without a safe value.`);
-      }
-      index += 1;
-      continue;
+    const value: ParsedArgumentValue = option.value;
+    if (!hasParsedArgumentSyntax(value)) {
+      throw new Error(`Refusing to pass ${option.name} without a safe value.`);
     }
-    throw new Error(`Refusing to pass ${JSON.stringify(argument)} to Herdr as an option.`);
+    used.add(option.name);
+    args.push(option.name, value);
   }
+
+  for (const flag of command.switches) {
+    if (!allowedSwitches.includes(flag)) {
+      throw new Error(`Refusing to pass ${flag} to ${command.action}.`);
+    }
+    if (used.has(flag)) {
+      throw new Error(`Refusing to pass ${flag} twice.`);
+    }
+    used.add(flag);
+    args.push(flag);
+  }
+  if (used.has("--focus") && used.has("--no-focus")) {
+    throw new Error("Refusing to pass both --focus and --no-focus.");
+  }
+  return args;
 }
 
 async function runHerdr(
   runner: CommandRunner,
   capabilities: HerdrCapabilityResolver,
   capability: HerdrCapability,
-  args: readonly HerdrArgument[],
+  command: HerdrCommand,
   signal: AbortSignal | undefined,
 ): Promise<{ result: CommandResult; payload: Record<string, unknown> }> {
-  assertFixedArguments(args);
+  const args = buildHerdrArguments(command);
   let result: CommandResult;
   try {
     result = await runner("herdr", args, { cwd: capability.repository.root, signal });
@@ -579,7 +622,7 @@ async function assertGitWorktreeRegistered(
   path: string,
   branch: string | null,
   label: string,
-): Promise<void> {
+): Promise<GitWorktreeEntry> {
   const entries = await readGitWorktrees(runner, cwd, signal);
   const entry = findGitWorktree(entries, path);
   if (!entry) {
@@ -590,10 +633,56 @@ async function assertGitWorktreeRegistered(
       `${label} reports branch ${JSON.stringify(branch)}, but Git has ${JSON.stringify(entry.branch)} checked out there.`,
     );
   }
+  return entry;
 }
 
-function focusSwitch(focus: boolean): HerdrArgument {
+function isInside(directory: string, path: string): boolean {
+  const offset = relative(directory, path);
+  return offset === "" || (!offset.startsWith("..") && !isAbsolute(offset));
+}
+
+/**
+ * A new checkout must not land inside its own repository, and must not overwrite files. Git
+ * refuses the second case too, but only after Herdr made the workspace for it.
+ */
+async function assertCheckoutPathAvailable(
+  path: ParsedAbsolutePath,
+  repository: GitRepository,
+): Promise<void> {
+  for (const [directory, label] of [
+    [repository.root, "repository"],
+    [repository.gitDir, "Git directory"],
+  ] as const) {
+    if (isInside(directory, path)) {
+      throw new Error(
+        `path ${JSON.stringify(path)} is inside the ${label} at ${JSON.stringify(directory)}. Create the worktree outside it.`,
+      );
+    }
+  }
+
+  let target: Stats;
+  try {
+    target = await stat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return;
+    }
+    throw new Error(`Unable to inspect path ${JSON.stringify(path)}.`, { cause: error });
+  }
+  if (!target.isDirectory()) {
+    throw new Error(`path ${JSON.stringify(path)} already exists and is not a directory.`);
+  }
+  if ((await readdir(path)).length > 0) {
+    throw new Error(`path ${JSON.stringify(path)} already exists and is not empty.`);
+  }
+}
+
+function focusSwitch(focus: boolean): HerdrSwitch {
   return focus ? "--focus" : "--no-focus";
+}
+
+function listCommand(root: ParsedAbsolutePath): HerdrCommand {
+  return { action: "list", options: [{ name: "--cwd", value: root }], switches: [] };
 }
 
 export function registerHerdrWorktreeTools(
@@ -625,7 +714,7 @@ export function registerHerdrWorktreeTools(
             runner,
             capabilities,
             capability,
-            ["worktree", "list", "--cwd", root],
+            listCommand(root),
             signal,
           );
           const list = parseWorktreeList(payload);
@@ -651,31 +740,29 @@ export function registerHerdrWorktreeTools(
                 `${JSON.stringify(operation.path)} is already a worktree of this repository.`,
               );
             }
+            if (operation.path) {
+              await assertCheckoutPathAvailable(operation.path, capability.repository);
+            }
 
-            const args: HerdrArgument[] = [
-              "worktree",
-              "create",
-              "--cwd",
-              root,
-              "--branch",
-              operation.branch,
+            const options: HerdrOption[] = [
+              { name: "--cwd", value: root },
+              { name: "--branch", value: operation.branch },
             ];
             if (operation.base) {
-              args.push("--base", operation.base);
+              options.push({ name: "--base", value: operation.base.revision });
             }
             if (operation.path) {
-              args.push("--path", operation.path);
+              options.push({ name: "--path", value: operation.path });
             }
             if (operation.label) {
-              args.push("--label", operation.label);
+              options.push({ name: "--label", value: operation.label });
             }
-            args.push(focusSwitch(operation.focus));
 
             const { result, payload } = await runHerdr(
               runner,
               capabilities,
               capability,
-              args,
+              { action: "create", options, switches: [focusSwitch(operation.focus)] },
               signal,
             );
             const created = parseWorktreeOpened(payload);
@@ -697,7 +784,7 @@ export function registerHerdrWorktreeTools(
                 `Herdr created the worktree at ${JSON.stringify(created.worktree.path)} instead of ${JSON.stringify(operation.path)}.`,
               );
             }
-            await assertGitWorktreeRegistered(
+            const entry = await assertGitWorktreeRegistered(
               runner,
               root,
               signal,
@@ -705,6 +792,12 @@ export function registerHerdrWorktreeTools(
               created.worktree.branch,
               "Herdr",
             );
+            // A ref can move between the parse and the create, so the commit is checked again.
+            if (operation.base && entry.head !== operation.base.commit) {
+              throw new Error(
+                `base ${JSON.stringify(operation.base.revision)} was at ${operation.base.commit}, but the new worktree is at ${JSON.stringify(entry.head)}.`,
+              );
+            }
             return textResult(
               `Created ${describeWorktree(created.worktree)}\nWorkspace ${created.workspaceId}, tab ${created.tabId}, pane ${created.rootPaneId}`,
               {
@@ -717,23 +810,22 @@ export function registerHerdrWorktreeTools(
           });
         case "open":
           return withRepositoryLock(root, signal, async () => {
-            const args: HerdrArgument[] = ["worktree", "open", "--cwd", root];
+            const options: HerdrOption[] = [{ name: "--cwd", value: root }];
             if (operation.path) {
-              args.push("--path", operation.path);
+              options.push({ name: "--path", value: operation.path });
             }
             if (operation.branch) {
-              args.push("--branch", operation.branch);
+              options.push({ name: "--branch", value: operation.branch });
             }
             if (operation.label) {
-              args.push("--label", operation.label);
+              options.push({ name: "--label", value: operation.label });
             }
-            args.push(focusSwitch(operation.focus));
 
             const { result, payload } = await runHerdr(
               runner,
               capabilities,
               capability,
-              args,
+              { action: "open", options, switches: [focusSwitch(operation.focus)] },
               signal,
             );
             const opened = parseWorktreeOpened(payload);
@@ -777,7 +869,7 @@ export function registerHerdrWorktreeTools(
               runner,
               capabilities,
               capability,
-              ["worktree", "list", "--cwd", root],
+              listCommand(root),
               signal,
             );
             const list = parseWorktreeList(listPayload);
@@ -808,21 +900,15 @@ export function registerHerdrWorktreeTools(
               throw new Error("Removing a worktree requires explicit user confirmation.");
             }
 
-            const args: HerdrArgument[] = [
-              "worktree",
-              "remove",
-              "--workspace",
-              operation.workspaceId,
-            ];
-            if (operation.force) {
-              args.push("--force");
-            }
-
             const { result, payload } = await runHerdr(
               runner,
               capabilities,
               capability,
-              args,
+              {
+                action: "remove",
+                options: [{ name: "--workspace", value: operation.workspaceId }],
+                switches: operation.force ? ["--force"] : [],
+              },
               signal,
             );
             const removed = parseWorktreeRemoved(payload);

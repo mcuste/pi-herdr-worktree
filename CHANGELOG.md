@@ -15,8 +15,19 @@ All notable changes to this project are documented in this file. The format foll
 - Deterministic test suites and an integration suite that runs real Git worktree work behind a
   Herdr CLI stub.
 - Operations, safety, and development documentation under `docs/`.
-- Argument arrays that accept only fixed literals and branded parsed values, so unparsed text
-  cannot reach a spawned command.
+- Commands described as an action plus option-and-value pairs, where each option accepts only the
+  one branded parsed type it belongs to, so unparsed text cannot reach a spawned command and a
+  value cannot travel under the wrong option.
+- Parsers that return what Git resolved: branch names come back expanded, so shorthand such as
+  `@{-1}` is checked and used as the branch it names, and a `base` carries the commit it pointed at
+  so a ref that moves before the create is reported.
+- Rejection of control characters and bidirectional marks in every value, and a NUL separated
+  `git worktree list`, so a checkout path cannot forge a line of Git output. Needs Git 2.36 or
+  newer.
+- Checks on a caller-chosen `create` path: outside the repository and its Git directory, and either
+  absent or an empty directory. Such a create also asks the user first.
+- A non-zero Herdr exit that carries no error field is reported as an unreadable response instead of
+  a success.
 - Request parsing into a null-prototype record, so an inherited value cannot be read as a request
   field, and single-line truncated approval values, so a value cannot forge the lines around it.
 - Oh My Pi marketplace catalog at `.omp-plugin/marketplace.json`.

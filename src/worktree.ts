@@ -3,6 +3,7 @@ import { type CommandRunner, runChecked } from "./process.js";
 
 export interface GitWorktreeEntry {
   readonly path: string;
+  readonly head: string | null;
   readonly branch: string | null;
   readonly bare: boolean;
 }
@@ -14,6 +15,9 @@ function comparablePath(value: string): string {
 /**
  * Reads the worktrees Git itself knows about. Herdr reports what it did; this is the
  * independent check that the repository really changed the same way.
+ *
+ * `-z` ends every record with a NUL, so a path that contains a newline cannot pretend to be
+ * another record. It needs Git 2.36 or newer.
  */
 export async function readGitWorktrees(
   runner: CommandRunner,
@@ -23,33 +27,37 @@ export async function readGitWorktrees(
   const result = await runChecked(
     runner,
     "git",
-    ["worktree", "list", "--porcelain"],
+    ["worktree", "list", "--porcelain", "-z"],
     { cwd, signal },
     "Unable to list the Git worktrees",
   );
 
   const entries: GitWorktreeEntry[] = [];
   let path: string | undefined;
+  let head: string | null = null;
   let branch: string | null = null;
   let bare = false;
 
   const flush = () => {
     if (path) {
-      entries.push({ path: comparablePath(path), branch, bare });
+      entries.push({ path: comparablePath(path), head, branch, bare });
     }
     path = undefined;
+    head = null;
     branch = null;
     bare = false;
   };
 
-  for (const line of result.stdout.split(/\r?\n/u)) {
-    if (line.startsWith("worktree ")) {
+  for (const record of result.stdout.split("\0")) {
+    if (record.startsWith("worktree ")) {
       flush();
-      path = line.slice("worktree ".length);
-    } else if (line === "bare") {
+      path = record.slice("worktree ".length);
+    } else if (record === "bare") {
       bare = true;
-    } else if (line.startsWith("branch refs/heads/")) {
-      branch = line.slice("branch refs/heads/".length);
+    } else if (record.startsWith("HEAD ")) {
+      head = record.slice("HEAD ".length);
+    } else if (record.startsWith("branch refs/heads/")) {
+      branch = record.slice("branch refs/heads/".length);
     }
   }
   flush();

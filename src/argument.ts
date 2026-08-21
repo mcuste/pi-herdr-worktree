@@ -1,5 +1,10 @@
 import { isAbsolute, normalize } from "node:path";
-import { CommandCancelledError, type CommandRunner, runChecked } from "./process.js";
+import {
+  CommandCancelledError,
+  type CommandResult,
+  type CommandRunner,
+  runChecked,
+} from "./process.js";
 
 export const MAX_BRANCH_NAME_LENGTH = 255;
 export const MAX_PATH_LENGTH = 4096;
@@ -8,15 +13,19 @@ export const MAX_WORKSPACE_ID_LENGTH = 32;
 
 declare const branchNameBrand: unique symbol;
 declare const revisionBrand: unique symbol;
+declare const commitIdBrand: unique symbol;
 declare const absolutePathBrand: unique symbol;
 declare const labelBrand: unique symbol;
 declare const workspaceIdBrand: unique symbol;
 
-/** A branch name that passed syntax checks and `git check-ref-format --branch`. */
+/** The branch name `git check-ref-format --branch` printed, so shorthand is already expanded. */
 export type ParsedBranchName = string & { readonly [branchNameBrand]: true };
 
 /** A revision that `git rev-parse --verify` resolved to a commit. */
 export type ParsedRevision = string & { readonly [revisionBrand]: true };
+
+/** A full object id that `git rev-parse` printed. */
+type ParsedCommitId = string & { readonly [commitIdBrand]: true };
 
 export type ParsedAbsolutePath = string & { readonly [absolutePathBrand]: true };
 
@@ -35,9 +44,20 @@ export type ParsedArgumentValue =
   | ParsedRevision
   | ParsedWorkspaceId;
 
+/** A revision, together with the commit it pointed at when it was parsed. */
+export interface ParsedBase {
+  readonly revision: ParsedRevision;
+  readonly commit: ParsedCommitId;
+}
+
+/** Bidirectional marks make text display as other text, and a newline forges a line of output. */
+const UNSAFE_CHARACTERS = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+
+const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+
 /**
- * Rejects values that could turn into a command-line option or split an argument before
- * Git or Herdr ever sees them.
+ * Rejects values that could turn into a command-line option, split an argument, or forge a line
+ * of output before Git or Herdr ever sees them.
  */
 function hasSafeArgumentSyntax(value: unknown, maxLength: number): value is string {
   return (
@@ -46,12 +66,13 @@ function hasSafeArgumentSyntax(value: unknown, maxLength: number): value is stri
     value.length <= maxLength &&
     value === value.trim() &&
     !value.startsWith("-") &&
-    !value.includes("\0")
+    !UNSAFE_CHARACTERS.test(value)
   );
 }
 
-function hasSafeBranchSyntax(value: unknown): value is string {
-  return hasSafeArgumentSyntax(value, MAX_BRANCH_NAME_LENGTH);
+/** The runtime re-check of what the parsed types already promise, for the gate before a spawn. */
+export function hasParsedArgumentSyntax(value: unknown): value is string {
+  return hasSafeArgumentSyntax(value, MAX_PATH_LENGTH);
 }
 
 export async function parseBranchName(
@@ -61,12 +82,13 @@ export async function parseBranchName(
   cwd: string,
   signal: AbortSignal | undefined,
 ): Promise<ParsedBranchName> {
-  if (!hasSafeBranchSyntax(value)) {
+  if (!hasSafeArgumentSyntax(value, MAX_BRANCH_NAME_LENGTH)) {
     throw new Error(`${label} is not a safe branch name: ${JSON.stringify(value)}.`);
   }
 
+  let result: CommandResult;
   try {
-    await runChecked(
+    result = await runChecked(
       runner,
       "git",
       ["check-ref-format", "--branch", value],
@@ -81,23 +103,30 @@ export async function parseBranchName(
       cause: error,
     });
   }
-  return value as ParsedBranchName;
+
+  // `--branch` expands shorthand such as `@{-1}`, so only the printed name names the real branch.
+  const expanded = result.stdout.trim();
+  if (!hasSafeArgumentSyntax(expanded, MAX_BRANCH_NAME_LENGTH)) {
+    throw new Error(`${label} did not expand to a safe branch name: ${JSON.stringify(value)}.`);
+  }
+  return expanded as ParsedBranchName;
 }
 
 /** A base for a new worktree only has to resolve to a commit, so tags and SHAs are allowed. */
-export async function parseRevision(
+export async function parseBase(
   runner: CommandRunner,
   value: unknown,
   label: string,
   cwd: string,
   signal: AbortSignal | undefined,
-): Promise<ParsedRevision> {
+): Promise<ParsedBase> {
   if (!hasSafeArgumentSyntax(value, MAX_BRANCH_NAME_LENGTH)) {
     throw new Error(`${label} is not a safe Git revision: ${JSON.stringify(value)}.`);
   }
 
+  let result: CommandResult;
   try {
-    await runChecked(
+    result = await runChecked(
       runner,
       "git",
       ["rev-parse", "--verify", "--quiet", `${value}^{commit}`],
@@ -112,7 +141,12 @@ export async function parseRevision(
       cause: error,
     });
   }
-  return value as ParsedRevision;
+
+  const commit = result.stdout.trim();
+  if (!COMMIT_ID.test(commit)) {
+    throw new Error(`${label} did not resolve to a commit id: ${JSON.stringify(value)}.`);
+  }
+  return { revision: value as ParsedRevision, commit: commit as ParsedCommitId };
 }
 
 export function parseAbsolutePath(value: unknown, label: string): ParsedAbsolutePath {
@@ -131,7 +165,7 @@ export function parseAbsolutePath(value: unknown, label: string): ParsedAbsolute
 
 /** A label is display text, so it only has to stay a single argument on one line. */
 export function parseLabel(value: unknown, label: string): ParsedLabel {
-  if (!hasSafeArgumentSyntax(value, MAX_LABEL_LENGTH) || /[\n\r]/u.test(value)) {
+  if (!hasSafeArgumentSyntax(value, MAX_LABEL_LENGTH)) {
     throw new Error(`${label} must be single-line text without leading options.`);
   }
   return value as ParsedLabel;

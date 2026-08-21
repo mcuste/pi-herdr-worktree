@@ -37,6 +37,16 @@ export class HerdrUnavailableError extends Error {
   }
 }
 
+function isAtLeast(installed: readonly number[], minimum: readonly number[]): boolean {
+  for (const [index, required] of minimum.entries()) {
+    const part = installed[index] ?? 0;
+    if (part !== required) {
+      return part > required;
+    }
+  }
+  return true;
+}
+
 function parseHerdrVersion(result: CommandResult): string {
   const raw = result.stdout.trim() || result.stderr.trim();
   const match = /^(?:herdr )?(\d+)\.(\d+)\.(\d+)/u.exec(raw);
@@ -45,18 +55,16 @@ function parseHerdrVersion(result: CommandResult): string {
       `Unable to read the Herdr version from ${JSON.stringify(raw)}.`,
     );
   }
-  const parts = match.slice(1, 4).map(Number) as [number, number, number];
-  for (let index = 0; index < 3; index += 1) {
-    const required = MINIMUM_HERDR_VERSION[index] as number;
-    const installed = parts[index] as number;
-    if (installed !== required) {
-      if (installed > required) {
-        break;
-      }
-      throw new HerdrUnavailableError(
-        `Herdr ${MINIMUM_HERDR_VERSION.join(".")} or newer is required, but ${parts.join(".")} is installed.`,
-      );
-    }
+  const parts = match.slice(1, 4).map(Number);
+  if (parts.length !== 3 || !parts.every((part) => Number.isInteger(part) && part >= 0)) {
+    throw new HerdrUnavailableError(
+      `Unable to read the Herdr version from ${JSON.stringify(raw)}.`,
+    );
+  }
+  if (!isAtLeast(parts, MINIMUM_HERDR_VERSION)) {
+    throw new HerdrUnavailableError(
+      `Herdr ${MINIMUM_HERDR_VERSION.join(".")} or newer is required, but ${parts.join(".")} is installed.`,
+    );
   }
   return parts.join(".");
 }

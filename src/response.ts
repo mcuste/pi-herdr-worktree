@@ -109,6 +109,10 @@ export function parseEnvelope(result: CommandResult): Record<string, unknown> {
     const detail = record(failure, "error");
     throw new HerdrApiError(text(detail.code, "error.code"), text(detail.message, "error.message"));
   }
+  // A failed command must say why, so a result with no error field is not read as a success.
+  if (result.exitCode !== 0) {
+    fail(`a result with no error field and exit ${result.exitCode}`);
+  }
   return record(envelope.result, "result");
 }
 

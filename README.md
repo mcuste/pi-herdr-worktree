@@ -30,7 +30,7 @@ result against Git afterwards. There is no shell string anywhere.
 ## Requirements
 
 - Node.js 22 or newer
-- Git
+- Git 2.36 or newer
 - Herdr 0.8.2 or newer, and an agent running inside a Herdr-managed pane
 
 The extension loads anywhere. Outside a Herdr pane, outside a Git work tree, or without the
@@ -78,8 +78,8 @@ One tool named `herdr_worktree`, selected by an `operation` field:
 | `remove` | `herdr worktree remove` | Delete a worktree checkout and close its workspace |
 
 `list` is read-only. The other three change the repository and the session, and Oh My Pi asks for
-execute approval; `remove` always prompts. Full per-operation fields and guarantees are in
-[docs/operations.md](docs/operations.md).
+execute approval; `remove` always prompts, and so does a `create` that names its own `path`. Full
+per-operation fields and guarantees are in [docs/operations.md](docs/operations.md).
 
 ## What is deliberately missing
 
@@ -100,7 +100,8 @@ removed checkout must be gone from `git worktree list`. A failed check is report
 result rather than retried.
 
 Arguments are never concatenated into a shell command. Herdr does not accept `--flag=value`, so
-every value travels as its own argument and is rejected before spawning if it starts with `-`. See
+every value travels as its own argument and is rejected before spawning if it starts with `-`. Each
+value also carries the option it was parsed for, so a label cannot arrive as a branch. See
 [docs/safety.md](docs/safety.md).
 
 Focus defaults to off. The tool passes `--no-focus` unless the caller explicitly asks to move the

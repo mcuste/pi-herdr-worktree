@@ -26,14 +26,18 @@ treats it as a `read` operation and allows it to run concurrently with other rea
 | `focus` | Move the user's view to the new workspace | no, defaults to `false` |
 
 Runs `herdr worktree create` with each value as a separate argument. Without `path`, Herdr places
-the checkout under its own worktree directory.
+the checkout under its own worktree directory. With `path`, the caller chose where to write, so Oh
+My Pi prompts the user first.
 
-Before running, the tool reads `git worktree list --porcelain` and refuses a `branch` that is
-already checked out in a worktree, or a `path` that is already a worktree of this repository.
+Before running, the tool reads the Git worktree list and refuses a `branch` that is already checked
+out in a worktree, or a `path` that is already a worktree of this repository. A `path` must also sit
+outside the repository and its Git directory, and must not exist yet or must be an empty directory.
 
 After running, it requires that Herdr reported a `worktree_created` result, on the requested branch
 and at the requested path, marked as a linked worktree, and that Git lists that path as a worktree
-with that branch checked out.
+with that branch checked out. When `base` was given, the new checkout must sit at the commit that
+`base` pointed at while it was parsed, so a ref that moved in between is reported instead of
+accepted.
 
 ## `open`
 
@@ -68,21 +72,24 @@ Git no longer lists that path as a worktree.
 
 ## Limits
 
-- Branch names: 1 to 255 characters, validated with `git check-ref-format --branch`, cannot start
-  with `-`.
-- A `base` must resolve to a commit, checked with `git rev-parse --verify <base>^{commit}`.
+- Branch names: 1 to 255 characters, cannot start with `-`, resolved by
+  `git check-ref-format --branch`. The name Git prints is the one used, so shorthand such as
+  `@{-1}` becomes the branch it stands for before any check runs.
+- A `base` must resolve to a commit, checked with `git rev-parse --verify <base>^{commit}`. The
+  commit it resolved to is kept for the check after the create.
 - Paths: absolute, 1 to 4096 characters, normalised, cannot start with `-`.
-- Labels: 1 to 120 characters, single line, cannot start with `-`.
+- Labels: 1 to 120 characters, cannot start with `-`.
 - Workspace ids: `w` followed by 1 to 16 letters or digits.
-- NUL bytes and untrimmed values are rejected everywhere.
+- Control characters, bidirectional marks, and untrimmed values are rejected everywhere. A newline
+  would let a value forge a line of Git's output.
 
 ## Excluded commands
 
 | Command group | Why it is not exposed |
 | --- | --- |
-| `herdr workspace`, `herdr tab`, `herdr pane`, `herdr agent` | Terminal layout and agent control, not worktree management |
-| `herdr session`, `herdr server`, `herdr update` | Can stop the user's session and every process running in it |
-| `herdr config`, `herdr channel`, `herdr integration` | Change the user's installation, not the repository |
+| `herdr workspace`, `herdr tab`, `herdr pane`, `herdr agent` | Terminal layout and agent control |
+| `herdr session`, `herdr server`, `herdr update` | Can stop the user's session and its processes |
+| `herdr config`, `herdr channel`, `herdr integration` | Change the installation, not the repository |
 
 The model handles these through the normal Herdr workflow, with whatever approval the user
 requires.
