@@ -1,10 +1,10 @@
 import { isAbsolute, normalize } from "node:path";
 import { CommandCancelledError, type CommandRunner, runChecked } from "./process.js";
 
-const MAX_BRANCH_NAME_LENGTH = 255;
-const MAX_PATH_LENGTH = 4096;
-const MAX_LABEL_LENGTH = 120;
-const MAX_WORKSPACE_ID_LENGTH = 32;
+export const MAX_BRANCH_NAME_LENGTH = 255;
+export const MAX_PATH_LENGTH = 4096;
+export const MAX_LABEL_LENGTH = 120;
+export const MAX_WORKSPACE_ID_LENGTH = 32;
 
 declare const branchNameBrand: unique symbol;
 declare const revisionBrand: unique symbol;
@@ -23,6 +23,17 @@ export type ParsedAbsolutePath = string & { readonly [absolutePathBrand]: true }
 export type ParsedLabel = string & { readonly [labelBrand]: true };
 
 export type ParsedWorkspaceId = string & { readonly [workspaceIdBrand]: true };
+
+/**
+ * Every value that may become a command argument. A plain string is not a member, so unparsed
+ * text cannot reach a spawned command.
+ */
+export type ParsedArgumentValue =
+  | ParsedAbsolutePath
+  | ParsedBranchName
+  | ParsedLabel
+  | ParsedRevision
+  | ParsedWorkspaceId;
 
 /**
  * Rejects values that could turn into a command-line option or split an argument before

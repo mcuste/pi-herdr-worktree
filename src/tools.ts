@@ -1,6 +1,11 @@
 import { type Static, type TSchema, Type } from "typebox";
 import {
+  MAX_BRANCH_NAME_LENGTH,
+  MAX_LABEL_LENGTH,
+  MAX_PATH_LENGTH,
+  MAX_WORKSPACE_ID_LENGTH,
   type ParsedAbsolutePath,
+  type ParsedArgumentValue,
   type ParsedBranchName,
   type ParsedLabel,
   type ParsedRevision,
@@ -37,19 +42,19 @@ import { findGitWorktree, readGitWorktrees } from "./worktree.js";
 
 const BranchName = Type.String({
   minLength: 1,
-  maxLength: 255,
+  maxLength: MAX_BRANCH_NAME_LENGTH,
   description: "Exact branch name. Leading options are rejected.",
 });
 
 const CheckoutPath = Type.String({
   minLength: 1,
-  maxLength: 4096,
+  maxLength: MAX_PATH_LENGTH,
   description: "Absolute path of the worktree checkout.",
 });
 
 const WorkspaceLabel = Type.String({
   minLength: 1,
-  maxLength: 120,
+  maxLength: MAX_LABEL_LENGTH,
   description: "Single-line label shown for the workspace in the Herdr sidebar.",
 });
 
@@ -66,7 +71,7 @@ const HerdrWorktreeParameters = Type.Union([
       base: Type.Optional(
         Type.String({
           minLength: 1,
-          maxLength: 255,
+          maxLength: MAX_BRANCH_NAME_LENGTH,
           description: "Existing commit, branch, or tag the new branch starts from.",
         }),
       ),
@@ -91,7 +96,7 @@ const HerdrWorktreeParameters = Type.Union([
       operation: Type.Literal("remove"),
       workspace_id: Type.String({
         minLength: 2,
-        maxLength: 32,
+        maxLength: MAX_WORKSPACE_ID_LENGTH,
         description: "Herdr workspace id of the worktree workspace to remove, such as `w4`.",
       }),
       force: Type.Optional(
@@ -146,26 +151,17 @@ const HERDR_VALUE_OPTIONS = [
   "--workspace",
 ] as const;
 
-declare const herdrValueBrand: unique symbol;
-
-/** A value argument built from an already parsed value, never from raw caller text. */
-type HerdrValue = string & { readonly [herdrValueBrand]: true };
-
 type HerdrArgument =
   | (typeof HERDR_SUBCOMMANDS)[number]
   | (typeof HERDR_ACTIONS)[number]
   | (typeof HERDR_SWITCHES)[number]
   | (typeof HERDR_VALUE_OPTIONS)[number]
-  | HerdrValue;
+  | ParsedArgumentValue;
 
 const subcommands: ReadonlySet<string> = new Set(HERDR_SUBCOMMANDS);
 const actions: ReadonlySet<string> = new Set(HERDR_ACTIONS);
 const switches: ReadonlySet<string> = new Set(HERDR_SWITCHES);
 const valueOptions: ReadonlySet<string> = new Set(HERDR_VALUE_OPTIONS);
-
-function value(parsed: string): HerdrValue {
-  return parsed as HerdrValue;
-}
 
 interface TextContent {
   readonly type: "text";
@@ -318,17 +314,21 @@ function parseOperationFrom(args: unknown): HerdrWorktreeOperation | undefined {
   }
 }
 
-function assertKnownFields(
+/** A request with known field names and values that are not parsed yet. */
+type RequestFields = Readonly<Record<string, unknown>>;
+
+function parseRequestFields(
   parameters: unknown,
   operation: HerdrWorktreeOperation,
   required: readonly string[],
-  optional: readonly string[],
-): asserts parameters is object {
+  optionalFields: readonly string[],
+): RequestFields {
   if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) {
     throw new Error(`Operation ${operation} requires an object request.`);
   }
-  const present = Object.keys(parameters);
-  const allowed = [...required, ...optional];
+  const entries = Object.entries(parameters);
+  const present = entries.map(([field]) => field);
+  const allowed = [...required, ...optionalFields];
   const unexpected = present.filter((field) => !allowed.includes(field));
   if (unexpected.length > 0) {
     throw new Error(
@@ -339,35 +339,25 @@ function assertKnownFields(
   if (missing.length > 0) {
     throw new Error(`Operation ${operation} requires ${missing.join(", ")}.`);
   }
+  // A null prototype, so an absent field cannot resolve to an inherited value.
+  return Object.assign(Object.create(null) as Record<string, unknown>, Object.fromEntries(entries));
 }
 
-function parseFocus(parameters: object): boolean {
-  const focus = Reflect.get(parameters, "focus");
-  if (focus === undefined || typeof focus === "boolean") {
-    return focus === true;
+function parseFlag(raw: unknown, label: string): boolean {
+  if (raw === undefined || typeof raw === "boolean") {
+    return raw === true;
   }
-  throw new Error("focus must be a boolean.");
+  throw new Error(`${label} must be a boolean.`);
 }
 
-function parseForce(parameters: object): boolean {
-  const force = Reflect.get(parameters, "force");
-  if (force === undefined || typeof force === "boolean") {
-    return force === true;
-  }
-  throw new Error("force must be a boolean.");
-}
-
-function optional<T>(parameters: object, field: string, parse: (raw: unknown) => T): T | undefined {
-  const raw = Reflect.get(parameters, field);
+function optional<T>(raw: unknown, parse: (raw: unknown) => T): T | undefined {
   return raw === undefined ? undefined : parse(raw);
 }
 
 async function optionalAsync<T>(
-  parameters: object,
-  field: string,
+  raw: unknown,
   parse: (raw: unknown) => Promise<T>,
 ): Promise<T | undefined> {
-  const raw = Reflect.get(parameters, field);
   return raw === undefined ? undefined : await parse(raw);
 }
 
@@ -384,10 +374,10 @@ async function parseOperation(
 
   switch (operation) {
     case "list":
-      assertKnownFields(parameters, operation, ["operation"], []);
+      parseRequestFields(parameters, operation, ["operation"], []);
       return { operation };
     case "create": {
-      assertKnownFields(
+      const fields = parseRequestFields(
         parameters,
         operation,
         ["operation", "branch"],
@@ -395,25 +385,24 @@ async function parseOperation(
       );
       return {
         operation,
-        branch: await parseBranchName(
-          runner,
-          Reflect.get(parameters, "branch"),
-          "branch",
-          cwd,
-          signal,
-        ),
-        base: await optionalAsync(parameters, "base", (raw) =>
+        branch: await parseBranchName(runner, fields.branch, "branch", cwd, signal),
+        base: await optionalAsync(fields.base, (raw) =>
           parseRevision(runner, raw, "base", cwd, signal),
         ),
-        path: optional(parameters, "path", (raw) => parseAbsolutePath(raw, "path")),
-        label: optional(parameters, "label", (raw) => parseLabel(raw, "label")),
-        focus: parseFocus(parameters),
+        path: optional(fields.path, (raw) => parseAbsolutePath(raw, "path")),
+        label: optional(fields.label, (raw) => parseLabel(raw, "label")),
+        focus: parseFlag(fields.focus, "focus"),
       };
     }
     case "open": {
-      assertKnownFields(parameters, operation, ["operation"], ["path", "branch", "label", "focus"]);
-      const path = optional(parameters, "path", (raw) => parseAbsolutePath(raw, "path"));
-      const branch = await optionalAsync(parameters, "branch", (raw) =>
+      const fields = parseRequestFields(
+        parameters,
+        operation,
+        ["operation"],
+        ["path", "branch", "label", "focus"],
+      );
+      const path = optional(fields.path, (raw) => parseAbsolutePath(raw, "path"));
+      const branch = await optionalAsync(fields.branch, (raw) =>
         parseBranchName(runner, raw, "branch", cwd, signal),
       );
       if ((path === undefined) === (branch === undefined)) {
@@ -423,17 +412,23 @@ async function parseOperation(
         operation,
         path,
         branch,
-        label: optional(parameters, "label", (raw) => parseLabel(raw, "label")),
-        focus: parseFocus(parameters),
+        label: optional(fields.label, (raw) => parseLabel(raw, "label")),
+        focus: parseFlag(fields.focus, "focus"),
       };
     }
-    case "remove":
-      assertKnownFields(parameters, operation, ["operation", "workspace_id"], ["force"]);
+    case "remove": {
+      const fields = parseRequestFields(
+        parameters,
+        operation,
+        ["operation", "workspace_id"],
+        ["force"],
+      );
       return {
         operation,
-        workspaceId: parseWorkspaceId(Reflect.get(parameters, "workspace_id"), "workspace_id"),
-        force: parseForce(parameters),
+        workspaceId: parseWorkspaceId(fields.workspace_id, "workspace_id"),
+        force: parseFlag(fields.force, "force"),
       };
+    }
   }
 }
 
@@ -459,6 +454,20 @@ function concurrencyFor(args: Partial<HerdrWorktreeParameters>): "shared" | "exc
   return parseOperationFrom(args) === "list" ? "shared" : "exclusive";
 }
 
+const APPROVAL_VALUE_MAX_LENGTH = 200;
+
+/**
+ * The approval prompt is built before the request is parsed, so it shows raw text. A value must
+ * stay on one line, or it could forge the lines around it.
+ */
+function approvalValue(raw: unknown): string {
+  const text = typeof raw === "string" ? raw : (JSON.stringify(raw) ?? String(raw));
+  const singleLine = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim();
+  return singleLine.length > APPROVAL_VALUE_MAX_LENGTH
+    ? `${singleLine.slice(0, APPROVAL_VALUE_MAX_LENGTH)}...`
+    : singleLine;
+}
+
 function approvalDetails(args: unknown): readonly string[] | undefined {
   const operation = parseOperationFrom(args);
   if (!operation || !args || typeof args !== "object") {
@@ -468,7 +477,7 @@ function approvalDetails(args: unknown): readonly string[] | undefined {
   for (const field of ["branch", "base", "path", "label", "workspace_id"]) {
     const raw = Reflect.get(args, field);
     if (raw !== undefined) {
-      lines.push(`${field}: ${String(raw)}`);
+      lines.push(`${field}: ${approvalValue(raw)}`);
     }
   }
   if (Reflect.get(args, "force") === true) {
@@ -616,7 +625,7 @@ export function registerHerdrWorktreeTools(
             runner,
             capabilities,
             capability,
-            ["worktree", "list", "--cwd", value(root)],
+            ["worktree", "list", "--cwd", root],
             signal,
           );
           const list = parseWorktreeList(payload);
@@ -647,18 +656,18 @@ export function registerHerdrWorktreeTools(
               "worktree",
               "create",
               "--cwd",
-              value(root),
+              root,
               "--branch",
-              value(operation.branch),
+              operation.branch,
             ];
             if (operation.base) {
-              args.push("--base", value(operation.base));
+              args.push("--base", operation.base);
             }
             if (operation.path) {
-              args.push("--path", value(operation.path));
+              args.push("--path", operation.path);
             }
             if (operation.label) {
-              args.push("--label", value(operation.label));
+              args.push("--label", operation.label);
             }
             args.push(focusSwitch(operation.focus));
 
@@ -708,15 +717,15 @@ export function registerHerdrWorktreeTools(
           });
         case "open":
           return withRepositoryLock(root, signal, async () => {
-            const args: HerdrArgument[] = ["worktree", "open", "--cwd", value(root)];
+            const args: HerdrArgument[] = ["worktree", "open", "--cwd", root];
             if (operation.path) {
-              args.push("--path", value(operation.path));
+              args.push("--path", operation.path);
             }
             if (operation.branch) {
-              args.push("--branch", value(operation.branch));
+              args.push("--branch", operation.branch);
             }
             if (operation.label) {
-              args.push("--label", value(operation.label));
+              args.push("--label", operation.label);
             }
             args.push(focusSwitch(operation.focus));
 
@@ -768,7 +777,7 @@ export function registerHerdrWorktreeTools(
               runner,
               capabilities,
               capability,
-              ["worktree", "list", "--cwd", value(root)],
+              ["worktree", "list", "--cwd", root],
               signal,
             );
             const list = parseWorktreeList(listPayload);
@@ -803,7 +812,7 @@ export function registerHerdrWorktreeTools(
               "worktree",
               "remove",
               "--workspace",
-              value(operation.workspaceId),
+              operation.workspaceId,
             ];
             if (operation.force) {
               args.push("--force");

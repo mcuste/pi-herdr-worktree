@@ -103,6 +103,16 @@ test("a relative repository path is rejected", async () => {
   });
 });
 
+test("a relative Git directory is rejected", async () => {
+  const { runner } = createRunner({ topLevel: `${repositoryRoot}\n.git\n` });
+  const resolver = new HerdrCapabilityResolver(runner, managedSession);
+
+  await assert.rejects(resolver.ensure(repositoryRoot), (error) => {
+    assert.match(error.message, /invalid repository location/u);
+    return true;
+  });
+});
+
 test("a Herdr older than the supported minimum is rejected", async () => {
   const { runner } = createRunner({ version: "herdr 0.8.1\n" });
   const resolver = new HerdrCapabilityResolver(runner, managedSession);

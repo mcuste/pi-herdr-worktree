@@ -20,9 +20,16 @@ is nothing to quote or escape.
 
 Herdr's CLI does not accept `--flag=value`, so a value cannot be fused to its flag the way Graphite
 allows. Every value is therefore its own argument, and the parser rejects any value that starts
-with `-` before it is ever placed next to a flag. A final check before spawning walks the argument
-list: the subcommand and action must come from a closed list, every flag must be a known switch or
-value option, and every value option must be followed by a value that does not look like a flag.
+with `-` before it is ever placed next to a flag.
+
+Each parser returns a distinct branded type, and an argument array only accepts a fixed literal or
+one of those branded types. A plain `string` does not fit, so unparsed text cannot reach a spawned
+command. The repository root is parsed the same way when Git reports it.
+
+A final check before spawning still walks the argument list: the subcommand and action must come
+from a closed list, every flag must be a known switch or value option, and every value option must
+be followed by a value that does not look like a flag. The types make this check redundant, so it
+stays as a second line of defence.
 
 ## 3. Preconditions and postconditions
 
@@ -52,6 +59,9 @@ conservative sequential fallback.
 
 Focus is off by default. Every `create` and `open` passes `--no-focus` unless the caller sets
 `focus: true`, so background work does not move the user's view.
+
+The approval prompt is built before the request is parsed, so it shows raw values. Each value is
+put on one line and truncated first, so a value cannot forge the lines around it.
 
 ## Session detection
 

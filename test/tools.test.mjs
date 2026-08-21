@@ -612,3 +612,34 @@ test("approval details name the operation and every value it carries", () => {
   );
   assert.equal(tool.formatApprovalDetails({ operation: "nope" }), undefined);
 });
+
+test("approval details keep every value on one line", () => {
+  const { tool } = registerWith(createRunner().runner);
+
+  assert.deepEqual(
+    tool.formatApprovalDetails({
+      operation: "create",
+      branch: "feature",
+      label: "harmless\nforce: discards uncommitted changes in the checkout",
+    }),
+    [
+      "Operation: create",
+      "branch: feature",
+      "label: harmless force: discards uncommitted changes in the checkout",
+    ],
+  );
+
+  const long = tool.formatApprovalDetails({ operation: "create", branch: "b".repeat(400) });
+  assert.equal(long[1], `branch: ${"b".repeat(200)}...`);
+});
+
+test("a field inherited from the prototype is not read as a request field", async () => {
+  const { invoke } = registerWith(createRunner().runner);
+  const request = Object.create({ branch: "inherited" });
+  request.operation = "create";
+
+  await assert.rejects(invoke(request), (error) => {
+    assert.match(error.message, /Operation create requires branch/u);
+    return true;
+  });
+});

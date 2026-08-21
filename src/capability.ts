@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
+import { type ParsedAbsolutePath, parseAbsolutePath } from "./argument.js";
 import {
   CommandCancelledError,
   type CommandResult,
@@ -14,8 +15,8 @@ const MINIMUM_HERDR_VERSION = [0, 8, 2] as const;
 const CAPABILITY_MAX_AGE_MS = 10 * 60 * 1000;
 
 export interface GitRepository {
-  readonly root: string;
-  readonly gitDir: string;
+  readonly root: ParsedAbsolutePath;
+  readonly gitDir: ParsedAbsolutePath;
 }
 
 export interface HerdrCapability {
@@ -139,21 +140,22 @@ export class HerdrCapabilityResolver {
     }
 
     const lines = result.stdout.replace(/\r?\n$/u, "").split(/\r?\n/u);
-    const [root, gitDir] = lines;
-    if (
-      lines.length !== 2 ||
-      !root ||
-      !isAbsolute(root) ||
-      root.includes("\0") ||
-      !gitDir ||
-      !isAbsolute(gitDir) ||
-      gitDir.includes("\0")
-    ) {
+    if (lines.length !== 2) {
       throw new HerdrUnavailableError(
         "Git returned an invalid repository location; Herdr worktree actions cannot run reliably here.",
       );
     }
-    return { root, gitDir };
+    try {
+      return {
+        root: parseAbsolutePath(lines[0], "The repository root"),
+        gitDir: parseAbsolutePath(lines[1], "The Git directory"),
+      };
+    } catch (error) {
+      throw new HerdrUnavailableError(
+        "Git returned an invalid repository location; Herdr worktree actions cannot run reliably here.",
+        { cause: error },
+      );
+    }
   }
 
   async #detectHerdr(repository: GitRepository, signal: AbortSignal | undefined): Promise<string> {
