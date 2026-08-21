@@ -1,0 +1,24 @@
+{
+  "name": "pi-herdr-worktree",
+  "owner": {
+    "name": "mcuste"
+  },
+  "metadata": {
+    "description": "Herdr Git worktree workspace tooling for Oh My Pi"
+  },
+  "plugins": [
+    {
+      "name": "pi-herdr-worktree",
+      "description": "One model-callable tool for Herdr Git worktree workspaces, with checked arguments and verified pre- and postconditions",
+      "category": "development",
+      "author": "mcuste",
+      "homepage": "https://github.com/mcuste/pi-herdr-worktree",
+      "tags": ["herdr", "git", "worktree", "workspace"],
+      "source": {
+        "source": "github",
+        "repo": "mcuste/pi-herdr-worktree",
+        "ref": "main"
+      }
+    }
+  ]
+}

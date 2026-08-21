@@ -1,0 +1,180 @@
+import { isAbsolute, resolve } from "node:path";
+import {
+  CommandCancelledError,
+  type CommandResult,
+  type CommandRunner,
+  runChecked,
+  runCommand,
+} from "./process.js";
+
+/** Herdr injects this into every managed pane. Without it there is no session to talk to. */
+const SESSION_MARKER = "HERDR_ENV";
+
+const MINIMUM_HERDR_VERSION = [0, 8, 2] as const;
+const CAPABILITY_MAX_AGE_MS = 10 * 60 * 1000;
+
+export interface GitRepository {
+  readonly root: string;
+  readonly gitDir: string;
+}
+
+export interface HerdrCapability {
+  readonly repository: GitRepository;
+  readonly herdrVersion: string;
+  readonly cache: "memory" | "detected";
+}
+
+interface RememberedCapability {
+  readonly capability: Omit<HerdrCapability, "cache">;
+  readonly expiresAt: number;
+}
+
+export class HerdrUnavailableError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "HerdrUnavailableError";
+  }
+}
+
+function parseHerdrVersion(result: CommandResult): string {
+  const raw = result.stdout.trim() || result.stderr.trim();
+  const match = /^(?:herdr )?(\d+)\.(\d+)\.(\d+)/u.exec(raw);
+  if (!match) {
+    throw new HerdrUnavailableError(
+      `Unable to read the Herdr version from ${JSON.stringify(raw)}.`,
+    );
+  }
+  const parts = match.slice(1, 4).map(Number) as [number, number, number];
+  for (let index = 0; index < 3; index += 1) {
+    const required = MINIMUM_HERDR_VERSION[index] as number;
+    const installed = parts[index] as number;
+    if (installed !== required) {
+      if (installed > required) {
+        break;
+      }
+      throw new HerdrUnavailableError(
+        `Herdr ${MINIMUM_HERDR_VERSION.join(".")} or newer is required, but ${parts.join(".")} is installed.`,
+      );
+    }
+  }
+  return parts.join(".");
+}
+
+/**
+ * The capability is a property of the running session, not of the repository, so it is only
+ * held in memory. Nothing is written to the repository.
+ */
+export class HerdrCapabilityResolver {
+  readonly #runner: CommandRunner;
+  readonly #environment: Readonly<Record<string, string | undefined>>;
+  readonly #memory = new Map<string, RememberedCapability>();
+
+  constructor(
+    runner: CommandRunner = runCommand,
+    environment: Readonly<Record<string, string | undefined>> = process.env,
+  ) {
+    this.#runner = runner;
+    this.#environment = environment;
+  }
+
+  async ensure(cwd: string, signal?: AbortSignal): Promise<HerdrCapability> {
+    const lookupKey = resolve(cwd);
+    const remembered = this.#memory.get(lookupKey);
+    if (remembered && remembered.expiresAt > Date.now()) {
+      return { ...remembered.capability, cache: "memory" };
+    }
+    this.#memory.delete(lookupKey);
+
+    this.#assertManagedSession();
+    const repository = await this.#findRepository(cwd, signal);
+    const herdrVersion = await this.#detectHerdr(repository, signal);
+    const capability = { repository, herdrVersion };
+    this.#remember(lookupKey, capability);
+    return { ...capability, cache: "detected" };
+  }
+
+  forget(cwd: string): void {
+    const lookupKey = resolve(cwd);
+    const remembered = this.#memory.get(lookupKey);
+    const repositoryRoot = resolve(remembered?.capability.repository.root ?? cwd);
+    for (const [key, entry] of this.#memory) {
+      if (key === lookupKey || resolve(entry.capability.repository.root) === repositoryRoot) {
+        this.#memory.delete(key);
+      }
+    }
+  }
+
+  #remember(lookupKey: string, capability: Omit<HerdrCapability, "cache">): void {
+    const remembered = { capability, expiresAt: Date.now() + CAPABILITY_MAX_AGE_MS };
+    this.#memory.set(lookupKey, remembered);
+    this.#memory.set(resolve(capability.repository.root), remembered);
+  }
+
+  #assertManagedSession(): void {
+    if (this.#environment[SESSION_MARKER] !== "1") {
+      throw new HerdrUnavailableError(
+        `Herdr worktree tools only run inside a Herdr-managed pane, where ${SESSION_MARKER} is 1. Start the agent from a Herdr session and retry.`,
+      );
+    }
+  }
+
+  async #findRepository(cwd: string, signal: AbortSignal | undefined): Promise<GitRepository> {
+    let result: CommandResult;
+    try {
+      result = await runChecked(
+        this.#runner,
+        "git",
+        ["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        { cwd, signal },
+        "Unable to locate the Git repository",
+      );
+    } catch (error) {
+      if (error instanceof CommandCancelledError) {
+        throw error;
+      }
+      throw new HerdrUnavailableError(
+        "Herdr worktree actions require a Git work tree. Run the tool from inside a Git repository.",
+        { cause: error },
+      );
+    }
+
+    const lines = result.stdout.replace(/\r?\n$/u, "").split(/\r?\n/u);
+    const [root, gitDir] = lines;
+    if (
+      lines.length !== 2 ||
+      !root ||
+      !isAbsolute(root) ||
+      root.includes("\0") ||
+      !gitDir ||
+      !isAbsolute(gitDir) ||
+      gitDir.includes("\0")
+    ) {
+      throw new HerdrUnavailableError(
+        "Git returned an invalid repository location; Herdr worktree actions cannot run reliably here.",
+      );
+    }
+    return { root, gitDir };
+  }
+
+  async #detectHerdr(repository: GitRepository, signal: AbortSignal | undefined): Promise<string> {
+    let result: CommandResult;
+    try {
+      result = await runChecked(
+        this.#runner,
+        "herdr",
+        ["--version"],
+        { cwd: repository.root, signal },
+        "Unable to read the Herdr version",
+      );
+    } catch (error) {
+      if (error instanceof CommandCancelledError) {
+        throw error;
+      }
+      throw new HerdrUnavailableError(
+        "The Herdr CLI is unavailable. Install `herdr` and ensure it is on PATH.",
+        { cause: error },
+      );
+    }
+    return parseHerdrVersion(result);
+  }
+}
