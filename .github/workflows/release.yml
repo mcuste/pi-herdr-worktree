@@ -61,8 +61,7 @@ jobs:
       # Only the build toolchain is needed here, and dependency install scripts
       # must not run alongside the publish credential.
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      # pnpm requests an OIDC token from GitHub and exchanges it with npm.
-      # There is no NPM_TOKEN, and npm attaches provenance automatically.
+      # npm attaches provenance from the OIDC token, so no --provenance flag is needed.
       - run: pnpm publish --access public --no-git-checks
 
   github-release:

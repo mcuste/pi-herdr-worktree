@@ -10,8 +10,8 @@ export const MAX_BRANCH_NAME_LENGTH = 255;
 export const MAX_PATH_LENGTH = 4096;
 export const MAX_LABEL_LENGTH = 120;
 
-/** The bounds come from the pattern, so the schema advertises exactly what this accepts. */
 const WORKSPACE_ID = /^w[0-9A-Za-z]{1,16}$/u;
+/** Taken from the pattern above, so the schema advertises exactly what the parser accepts. */
 export const MIN_WORKSPACE_ID_LENGTH = 2;
 export const MAX_WORKSPACE_ID_LENGTH = 17;
 

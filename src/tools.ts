@@ -521,8 +521,8 @@ function approvalDetails(args: unknown): readonly string[] | undefined {
 }
 
 /**
- * Last line of defence before spawning `herdr`, kept although the types already make most of it
- * impossible. Herdr does not accept `--flag=value`, so every value travels as its own argument.
+ * The last check before a spawn, although the types already make most of it impossible. Herdr
+ * does not accept `--flag=value`, so every value travels as its own argument.
  */
 function buildHerdrArguments(command: HerdrCommand): readonly string[] {
   if (!Object.hasOwn(ALLOWED_OPTIONS, command.action)) {
