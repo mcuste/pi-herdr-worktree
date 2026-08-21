@@ -12,6 +12,10 @@ All notable changes to this project are documented in this file. The format foll
   and postconditions that check the repository before and after Herdr runs.
 - Session detection that requires a Herdr-managed pane, Herdr 0.8.2 or newer, and a Git work tree,
   cached in memory only because the session is not a property of the repository.
+- A system prompt note in a Herdr session, telling the model to use the `herdr_worktree` tool for
+  worktrees, including work that runs several agents in parallel. The host's `before_agent_start`
+  event adds it once per prompt, only where detection succeeds. A pane without `HERDR_ENV` starts
+  no child process, and a failed detection is cached for five minutes.
 - Deterministic test suites and an integration suite that runs real Git worktree work behind a
   Herdr CLI stub. One response per operation, recorded from a real Herdr session, is kept under
   `test/fixtures/` and parsed by the tests, so a renamed field in a later Herdr shows up as a

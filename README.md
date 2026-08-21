@@ -81,6 +81,24 @@ One tool named `herdr_worktree`, selected by an `operation` field:
 execute approval; `remove` always prompts, and so does a `create` that names its own `path`. Full
 per-operation fields and guarantees are in [docs/operations.md](docs/operations.md).
 
+## System prompt note
+
+The tool loads on demand, so its description is not in the base prompt. The model can reach for
+`herdr` or `git worktree` in a shell before it sees the tool, so the extension appends one note to
+the system prompt at the start of each turn:
+
+> Use the herdr_worktree tool for Git worktrees, not herdr or git worktree in bash. Create a
+> worktree when work needs its own checkout, for example parallel multi-agent work.
+
+The note is added once per prompt, only where detection succeeds, and only in a host that offers
+the `before_agent_start` event. A host without that event still gets the tool.
+
+Detection reads `HERDR_ENV` first. That variable belongs to the process, so outside Herdr the
+extension starts no child process at all. Inside a Herdr pane, detection also finds the Git
+repository and reads the `herdr` version, then caches the result in memory for ten minutes. A
+failed detection is cached for five minutes, so a directory that is not a Git work tree does not
+run `git` and `herdr` on every turn.
+
 ## What is deliberately missing
 
 - **Workspace, tab, pane, and agent control** (`herdr workspace`, `herdr tab`, `herdr pane`,

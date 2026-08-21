@@ -13,6 +13,7 @@ const SESSION_MARKER = "HERDR_ENV";
 
 const MINIMUM_HERDR_VERSION = [0, 8, 2] as const;
 const CAPABILITY_MAX_AGE_MS = 10 * 60 * 1000;
+const UNAVAILABLE_RETRY_MS = 5 * 60 * 1000;
 
 export interface GitRepository {
   readonly root: ParsedAbsolutePath;
@@ -73,6 +74,7 @@ export class HerdrCapabilityResolver {
   readonly #environment: Readonly<Record<string, string | undefined>>;
   readonly #now: () => number;
   readonly #memory = new Map<string, RememberedCapability>();
+  readonly #unavailable = new Map<string, number>();
 
   constructor(
     runner: CommandRunner = runCommand,
@@ -100,8 +102,36 @@ export class HerdrCapabilityResolver {
     return { ...capability, cache: "detected" };
   }
 
+  /**
+   * Never throws, unlike `ensure`. A failed detection is cached for a short time, so a caller that
+   * runs on every agent start does not spawn `git` and `herdr` every turn.
+   */
+  async tryEnsure(cwd: string, signal?: AbortSignal): Promise<HerdrCapability | undefined> {
+    // The marker comes from the process environment, so the answer cannot change while it runs.
+    if (!this.#isManagedSession()) {
+      return undefined;
+    }
+
+    const lookupKey = resolve(cwd);
+    const retryAt = this.#unavailable.get(lookupKey);
+    if (retryAt !== undefined && retryAt > this.#now()) {
+      return undefined;
+    }
+    this.#unavailable.delete(lookupKey);
+
+    try {
+      return await this.ensure(cwd, signal);
+    } catch (error) {
+      if (error instanceof HerdrUnavailableError) {
+        this.#unavailable.set(lookupKey, this.#now() + UNAVAILABLE_RETRY_MS);
+      }
+      return undefined;
+    }
+  }
+
   forget(cwd: string): void {
     const lookupKey = resolve(cwd);
+    this.#unavailable.delete(lookupKey);
     const remembered = this.#memory.get(lookupKey);
     const repositoryRoot = resolve(remembered?.capability.repository.root ?? cwd);
     for (const [key, entry] of this.#memory) {
@@ -109,6 +139,7 @@ export class HerdrCapabilityResolver {
         this.#memory.delete(key);
       }
     }
+    this.#unavailable.delete(repositoryRoot);
   }
 
   #remember(lookupKey: string, capability: Omit<HerdrCapability, "cache">): void {
@@ -117,8 +148,12 @@ export class HerdrCapabilityResolver {
     this.#memory.set(resolve(capability.repository.root), remembered);
   }
 
+  #isManagedSession(): boolean {
+    return this.#environment[SESSION_MARKER] === "1";
+  }
+
   #assertManagedSession(): void {
-    if (this.#environment[SESSION_MARKER] !== "1") {
+    if (!this.#isManagedSession()) {
       throw new HerdrUnavailableError(
         `Herdr worktree tools only run inside a Herdr-managed pane, where ${SESSION_MARKER} is 1. Start the agent from a Herdr session and retry.`,
       );

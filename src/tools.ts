@@ -28,6 +28,7 @@ import {
   HerdrCapabilityResolver,
   HerdrUnavailableError,
 } from "./capability.js";
+import { type HerdrPromptApi, registerHerdrGuidance } from "./guidance.js";
 import {
   CommandCancelledError,
   CommandInvocationError,
@@ -246,7 +247,7 @@ interface ToolDefinition<TParameters extends TSchema, TDetails> {
   ): Promise<ToolResult<TDetails>>;
 }
 
-export interface HerdrExtensionApi {
+export interface HerdrExtensionApi extends HerdrPromptApi {
   registerTool<TParameters extends TSchema, TDetails>(
     definition: ToolDefinition<TParameters, TDetails>,
   ): void;
@@ -696,6 +697,8 @@ export function registerHerdrWorktreeTools(
 ): void {
   const runner = dependencies.runner ?? runCommand;
   const capabilities = dependencies.capabilities ?? new HerdrCapabilityResolver(runner);
+
+  registerHerdrGuidance(pi, capabilities);
 
   pi.registerTool<typeof HerdrWorktreeParameters, HerdrWorktreeToolDetails>({
     name: "herdr_worktree",

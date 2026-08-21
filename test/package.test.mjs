@@ -40,6 +40,17 @@ test("the entry point registers the herdr_worktree tool", () => {
   assert.deepEqual(registered, ["herdr_worktree"]);
 });
 
+test("the entry point subscribes to before_agent_start", () => {
+  const events = [];
+  piHerdrWorktree({
+    registerTool() {},
+    on(event) {
+      events.push(event);
+    },
+  });
+  assert.deepEqual(events, ["before_agent_start"]);
+});
+
 test("the Oh My Pi marketplace catalog points back at this package", async () => {
   const catalog = JSON.parse(
     await readFile(join(packageRoot, ".omp-plugin/marketplace.json"), "utf8"),

@@ -227,3 +227,63 @@ test("a failed detection is not remembered, so the next call tries again", async
 
   assert.equal(calls.filter(([command]) => command === "herdr").length, 2);
 });
+
+const UNAVAILABLE_RETRY_MS = 5 * 60 * 1000;
+
+test("tryEnsure returns the capability inside a Herdr session", async () => {
+  const { runner } = createRunner();
+  const resolver = new HerdrCapabilityResolver(runner, managedSession);
+
+  const capability = await resolver.tryEnsure(repositoryRoot);
+
+  assert.equal(capability.repository.root, repositoryRoot);
+  assert.equal(capability.cache, "detected");
+});
+
+test("tryEnsure outside a Herdr session runs nothing and returns undefined", async () => {
+  const { runner, calls } = createRunner();
+  const resolver = new HerdrCapabilityResolver(runner, {});
+
+  assert.equal(await resolver.tryEnsure(repositoryRoot), undefined);
+  assert.equal(await resolver.tryEnsure(repositoryRoot), undefined);
+  assert.equal(calls.length, 0);
+});
+
+test("tryEnsure holds a failure for the retry window", async () => {
+  const { runner, calls } = createRunner({ gitExitCode: 128 });
+  const clock = createClock();
+  const resolver = new HerdrCapabilityResolver(runner, managedSession, () => clock.now);
+
+  assert.equal(await resolver.tryEnsure(repositoryRoot), undefined);
+  assert.equal(calls.length, 1);
+
+  clock.advance(UNAVAILABLE_RETRY_MS - 1);
+  assert.equal(await resolver.tryEnsure(repositoryRoot), undefined);
+  assert.equal(calls.length, 1);
+
+  clock.advance(2);
+  assert.equal(await resolver.tryEnsure(repositoryRoot), undefined);
+  assert.equal(calls.length, 2);
+});
+
+test("forget clears a held failure so the next tryEnsure detects again", async () => {
+  const { runner, calls } = createRunner({ gitExitCode: 128 });
+  const resolver = new HerdrCapabilityResolver(runner, managedSession);
+
+  assert.equal(await resolver.tryEnsure(repositoryRoot), undefined);
+  resolver.forget(repositoryRoot);
+  assert.equal(await resolver.tryEnsure(repositoryRoot), undefined);
+
+  assert.equal(calls.length, 2);
+});
+
+test("a capability detected by tryEnsure is served from memory afterwards", async () => {
+  const { runner, calls } = createRunner();
+  const resolver = new HerdrCapabilityResolver(runner, managedSession);
+
+  await resolver.tryEnsure(`${repositoryRoot}/src`);
+  const cached = await resolver.ensure(repositoryRoot);
+
+  assert.equal(cached.cache, "memory");
+  assert.equal(calls.length, 2);
+});

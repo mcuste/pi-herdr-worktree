@@ -8,6 +8,7 @@
 | `src/tools.ts` | Tool schema, argument construction, pre- and postcondition checks |
 | `src/argument.ts` | Branch, revision, path, label, and workspace id parsing |
 | `src/capability.ts` | Session and repository detection |
+| `src/guidance.ts` | System prompt note added at agent start |
 | `src/response.ts` | Herdr socket API envelope and worktree payload parsing |
 | `src/worktree.ts` | `git worktree list --porcelain` parsing, used to verify results |
 | `src/process.ts` | Child process execution |
