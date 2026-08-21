@@ -15,7 +15,7 @@ Branch names are length-bounded, must not start with `-`, and go through
 `git check-ref-format --branch`. The name Git prints back is the one that is used, because
 `--branch` expands shorthand such as `@{-1}`; validating one name and passing another would defeat
 every later check. A `base` must resolve to a commit, and the commit id it resolved to travels with
-it. A workspace id must match Herdr's `w<number>` shape.
+it. A workspace id must match Herdr's shape: `w` and up to 16 letters or digits, such as `wG`.
 
 ## 2. Fixed argument arrays
 
@@ -43,9 +43,11 @@ Herdr reports what it did. Git is asked independently whether the repository rea
 way.
 
 - `create` refuses a branch that is already checked out in a worktree and a path that is already a
-  worktree, sits inside the repository, or holds files. Afterwards the new checkout must appear in
-  the Git worktree list, on the requested branch, marked by Herdr as a linked worktree, and at the
-  commit `base` pointed at when it was parsed.
+  worktree, sits inside any worktree of the repository or its Git directory, or holds files. The
+  tool may run from a linked worktree, where the main checkout is not the root Git reports, so the
+  check covers every registered checkout. Afterwards the new checkout must appear in the Git
+  worktree list, on the requested branch, marked by Herdr as a linked worktree, and at the commit
+  `base` pointed at when it was parsed.
 - `open` must return the worktree that was asked for, and Git must list that path.
 - `remove` refuses a workspace that does not hold a linked worktree of this repository, refuses the
   main checkout, and requires user confirmation. Afterwards the path must be gone from the Git

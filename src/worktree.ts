@@ -5,7 +5,6 @@ export interface GitWorktreeEntry {
   readonly path: string;
   readonly head: string | null;
   readonly branch: string | null;
-  readonly bare: boolean;
 }
 
 function comparablePath(value: string): string {
@@ -36,24 +35,21 @@ export async function readGitWorktrees(
   let path: string | undefined;
   let head: string | null = null;
   let branch: string | null = null;
-  let bare = false;
 
   const flush = () => {
     if (path) {
-      entries.push({ path: comparablePath(path), head, branch, bare });
+      entries.push({ path: comparablePath(path), head, branch });
     }
     path = undefined;
     head = null;
     branch = null;
-    bare = false;
   };
 
+  // An unrecognised record, such as `bare` or `locked`, is ignored rather than read as a path.
   for (const record of result.stdout.split("\0")) {
     if (record.startsWith("worktree ")) {
       flush();
       path = record.slice("worktree ".length);
-    } else if (record === "bare") {
-      bare = true;
     } else if (record.startsWith("HEAD ")) {
       head = record.slice("HEAD ".length);
     } else if (record.startsWith("branch refs/heads/")) {

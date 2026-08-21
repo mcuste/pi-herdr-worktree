@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HerdrCapabilityResolver, HerdrUnavailableError } from "../dist/capability.js";
+import { CommandInvocationError } from "../dist/process.js";
 
 const repositoryRoot = "/virtual/repository";
 const managedSession = { HERDR_ENV: "1" };
@@ -9,8 +10,15 @@ function ok(command, args, stdout) {
   return { command, args, exitCode: 0, stdout, stderr: "" };
 }
 
-function createRunner({ version = "herdr 0.8.2\n", topLevel, gitExitCode = 0 } = {}) {
+function createRunner({
+  version = "herdr 0.8.2\n",
+  topLevel,
+  gitExitCode = 0,
+  herdrUnspawnable = false,
+} = {}) {
   const calls = [];
+  // Mutable so a test can change the installation between two detections.
+  const installed = { version };
   const runner = async (command, args) => {
     calls.push([command, ...args]);
     if (command === "git") {
@@ -20,12 +28,27 @@ function createRunner({ version = "herdr 0.8.2\n", topLevel, gitExitCode = 0 } =
       return ok(command, args, topLevel ?? `${repositoryRoot}\n${repositoryRoot}/.git\n`);
     }
     if (command === "herdr") {
-      return ok(command, args, version);
+      if (herdrUnspawnable) {
+        throw new CommandInvocationError(
+          "herdr",
+          "Unable to execute herdr: spawn ENOENT",
+          "ENOENT",
+        );
+      }
+      return ok(command, args, installed.version);
     }
     throw new Error(`unexpected command ${command}`);
   };
-  return { runner, calls };
+  return { runner, calls, installed };
 }
+
+/** Moved by hand, so the cache lifetime does not depend on real time. */
+function createClock(start = 1_700_000_000_000) {
+  const clock = { now: start, advance: (milliseconds) => (clock.now += milliseconds) };
+  return clock;
+}
+
+const CACHE_LIFETIME_MS = 10 * 60 * 1000;
 
 test("a managed session inside a Git repository resolves the capability", async () => {
   const { runner, calls } = createRunner();
@@ -52,15 +75,56 @@ test("a second call inside the same repository is served from memory", async () 
   assert.equal(calls.length, 2);
 });
 
-test("forget drops every entry for the repository", async () => {
-  const { runner, calls } = createRunner();
+test("forget drops every directory that resolved to the same repository", async () => {
+  const { runner } = createRunner();
   const resolver = new HerdrCapabilityResolver(runner, managedSession);
 
   await resolver.ensure(`${repositoryRoot}/src`);
-  resolver.forget(`${repositoryRoot}/src`);
-  await resolver.ensure(`${repositoryRoot}/src`);
+  await resolver.ensure(`${repositoryRoot}/docs`);
+  assert.equal((await resolver.ensure(`${repositoryRoot}/src`)).cache, "memory");
 
-  assert.equal(calls.length, 4);
+  resolver.forget(`${repositoryRoot}/src`);
+
+  assert.equal((await resolver.ensure(`${repositoryRoot}/docs`)).cache, "detected");
+  assert.equal((await resolver.ensure(`${repositoryRoot}/src`)).cache, "detected");
+});
+
+test("forget by the repository root drops a subdirectory that was cached under it", async () => {
+  const { runner } = createRunner();
+  const resolver = new HerdrCapabilityResolver(runner, managedSession);
+
+  await resolver.ensure(`${repositoryRoot}/src`);
+  resolver.forget(repositoryRoot);
+
+  assert.equal((await resolver.ensure(`${repositoryRoot}/src`)).cache, "detected");
+});
+
+test("a capability held past the cache lifetime is detected again", async () => {
+  const { runner } = createRunner();
+  const clock = createClock();
+  const resolver = new HerdrCapabilityResolver(runner, managedSession, () => clock.now);
+
+  await resolver.ensure(repositoryRoot);
+  clock.advance(CACHE_LIFETIME_MS - 1);
+  assert.equal((await resolver.ensure(repositoryRoot)).cache, "memory");
+
+  clock.advance(2);
+
+  assert.equal((await resolver.ensure(repositoryRoot)).cache, "detected");
+});
+
+test("a Herdr downgraded while the capability was cached is caught once it expires", async () => {
+  const { runner, installed } = createRunner();
+  const clock = createClock();
+  const resolver = new HerdrCapabilityResolver(runner, managedSession, () => clock.now);
+
+  await resolver.ensure(repositoryRoot);
+  installed.version = "herdr 0.7.9\n";
+  assert.equal((await resolver.ensure(repositoryRoot)).herdrVersion, "0.8.2");
+
+  clock.advance(CACHE_LIFETIME_MS + 1);
+
+  await assert.rejects(resolver.ensure(repositoryRoot), /0\.8\.2 or newer is required/u);
 });
 
 test("a session outside Herdr is rejected before anything runs", async () => {
@@ -141,4 +205,25 @@ test("unreadable version output is rejected", async () => {
     assert.match(error.message, /Unable to read the Herdr version/u);
     return true;
   });
+});
+
+test("a herdr that cannot be started is reported as an unavailable CLI", async () => {
+  const { runner } = createRunner({ herdrUnspawnable: true });
+  const resolver = new HerdrCapabilityResolver(runner, managedSession);
+
+  await assert.rejects(resolver.ensure(repositoryRoot), (error) => {
+    assert.ok(error instanceof HerdrUnavailableError);
+    assert.match(error.message, /Install `herdr` and ensure it is on PATH/u);
+    return true;
+  });
+});
+
+test("a failed detection is not remembered, so the next call tries again", async () => {
+  const { runner, calls } = createRunner({ herdrUnspawnable: true });
+  const resolver = new HerdrCapabilityResolver(runner, managedSession);
+
+  await assert.rejects(resolver.ensure(repositoryRoot), HerdrUnavailableError);
+  await assert.rejects(resolver.ensure(repositoryRoot), HerdrUnavailableError);
+
+  assert.equal(calls.filter(([command]) => command === "herdr").length, 2);
 });

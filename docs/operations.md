@@ -31,7 +31,9 @@ My Pi prompts the user first.
 
 Before running, the tool reads the Git worktree list and refuses a `branch` that is already checked
 out in a worktree, or a `path` that is already a worktree of this repository. A `path` must also sit
-outside the repository and its Git directory, and must not exist yet or must be an empty directory.
+outside every worktree of the repository and outside its Git directory, and must not exist yet or
+must be an empty directory. The tool may run from a linked worktree, so the check covers every
+registered checkout and not only the one it was called from.
 
 After running, it requires that Herdr reported a `worktree_created` result, on the requested branch
 and at the requested path, marked as a linked worktree, and that Git lists that path as a worktree
@@ -58,7 +60,7 @@ is reported as already open.
 
 | Field | Type | Required |
 | --- | --- | --- |
-| `workspace_id` | Herdr workspace id, such as `w4` | yes |
+| `workspace_id` | Herdr workspace id, such as `wG` | yes |
 | `force` | Remove the checkout even with uncommitted changes | no, defaults to `false` |
 
 Runs `herdr worktree remove --workspace <id>`, adding `--force` only when asked.

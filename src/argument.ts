@@ -9,7 +9,11 @@ import {
 export const MAX_BRANCH_NAME_LENGTH = 255;
 export const MAX_PATH_LENGTH = 4096;
 export const MAX_LABEL_LENGTH = 120;
-export const MAX_WORKSPACE_ID_LENGTH = 32;
+
+/** The bounds come from the pattern, so the schema advertises exactly what this accepts. */
+const WORKSPACE_ID = /^w[0-9A-Za-z]{1,16}$/u;
+export const MIN_WORKSPACE_ID_LENGTH = 2;
+export const MAX_WORKSPACE_ID_LENGTH = 17;
 
 declare const branchNameBrand: unique symbol;
 declare const revisionBrand: unique symbol;
@@ -172,10 +176,7 @@ export function parseLabel(value: unknown, label: string): ParsedLabel {
 }
 
 export function parseWorkspaceId(value: unknown, label: string): ParsedWorkspaceId {
-  if (
-    !hasSafeArgumentSyntax(value, MAX_WORKSPACE_ID_LENGTH) ||
-    !/^w[0-9A-Za-z]{1,16}$/u.test(value)
-  ) {
+  if (!hasSafeArgumentSyntax(value, MAX_WORKSPACE_ID_LENGTH) || !WORKSPACE_ID.test(value)) {
     throw new Error(`${label} is not a Herdr workspace id: ${JSON.stringify(value)}.`);
   }
   return value as ParsedWorkspaceId;

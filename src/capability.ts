@@ -56,11 +56,6 @@ function parseHerdrVersion(result: CommandResult): string {
     );
   }
   const parts = match.slice(1, 4).map(Number);
-  if (parts.length !== 3 || !parts.every((part) => Number.isInteger(part) && part >= 0)) {
-    throw new HerdrUnavailableError(
-      `Unable to read the Herdr version from ${JSON.stringify(raw)}.`,
-    );
-  }
   if (!isAtLeast(parts, MINIMUM_HERDR_VERSION)) {
     throw new HerdrUnavailableError(
       `Herdr ${MINIMUM_HERDR_VERSION.join(".")} or newer is required, but ${parts.join(".")} is installed.`,
@@ -76,20 +71,23 @@ function parseHerdrVersion(result: CommandResult): string {
 export class HerdrCapabilityResolver {
   readonly #runner: CommandRunner;
   readonly #environment: Readonly<Record<string, string | undefined>>;
+  readonly #now: () => number;
   readonly #memory = new Map<string, RememberedCapability>();
 
   constructor(
     runner: CommandRunner = runCommand,
     environment: Readonly<Record<string, string | undefined>> = process.env,
+    now: () => number = Date.now,
   ) {
     this.#runner = runner;
     this.#environment = environment;
+    this.#now = now;
   }
 
   async ensure(cwd: string, signal?: AbortSignal): Promise<HerdrCapability> {
     const lookupKey = resolve(cwd);
     const remembered = this.#memory.get(lookupKey);
-    if (remembered && remembered.expiresAt > Date.now()) {
+    if (remembered && remembered.expiresAt > this.#now()) {
       return { ...remembered.capability, cache: "memory" };
     }
     this.#memory.delete(lookupKey);
@@ -114,7 +112,7 @@ export class HerdrCapabilityResolver {
   }
 
   #remember(lookupKey: string, capability: Omit<HerdrCapability, "cache">): void {
-    const remembered = { capability, expiresAt: Date.now() + CAPABILITY_MAX_AGE_MS };
+    const remembered = { capability, expiresAt: this.#now() + CAPABILITY_MAX_AGE_MS };
     this.#memory.set(lookupKey, remembered);
     this.#memory.set(resolve(capability.repository.root), remembered);
   }

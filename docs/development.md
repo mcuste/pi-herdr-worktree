@@ -13,6 +13,7 @@
 | `src/process.ts` | Child process execution |
 | `test/*.test.mjs` | Deterministic suites, run by `pnpm test` |
 | `test/*.e2e.mjs` | Scenarios against real Git, run by `pnpm test:integration` |
+| `test/fixtures/*.mjs` | The pinned Herdr responses both suites are checked against |
 
 Pi loads TypeScript through [jiti](https://github.com/unjs/jiti) and Oh My Pi runs it natively, so
 `package.json` points both `pi.extensions` and `omp.extensions` at `src/index.ts` and no build step
@@ -48,10 +49,20 @@ session changes what the user is looking at.
 The integration suite therefore puts a stub `herdr` on `PATH`. The stub answers the socket API
 contract, and does the Git work for real with `git worktree add` and `git worktree remove`. So the
 argument vocabulary, the JSON envelope parsing, and every postcondition check run against a real
-repository, while only Herdr's session layer is simulated.
+repository, while only Herdr's session layer is simulated. The stub is always executable and always
+first on `PATH`, so no scenario can reach a real Herdr session.
 
-Each scenario builds its own isolated Git repository, and stale sandboxes from an interrupted run
-are cleared at the start of the next one rather than only in teardown. The six scenarios cover:
+Two things keep the stub honest. It carries the option vocabulary again, written out separately, and
+answers exit 2 for any option outside it, so an option the tool must not send fails the suite
+instead of being ignored. And `test/fixtures/herdr-responses.mjs` holds one response per operation,
+recorded from a real Herdr session, with the list of fields the parsers read. The response tests
+parse the recorded documents, and a scenario checks that the stub answers with those same fields.
+Herdr sends more than the tool reads and the extras vary between calls, so the check is that list of
+fields and not the whole document.
+
+Each scenario builds its own isolated Git repository. Test files run in parallel processes, so a
+sandbox directory carries the pid of the process that owns it, and a stale one is only cleared once
+that process is gone. The scenarios cover:
 
 1. A worktree created, listed, opened, and removed.
 2. A worktree created at an explicit path from an explicit base commit.
@@ -59,9 +70,21 @@ are cleared at the start of the next one rather than only in teardown. The six s
 4. A declined confirmation leaving the checkout in place.
 5. An unsupported Herdr version stopping every operation.
 6. A session outside Herdr stopping every operation.
+7. A checkout path holding a newline, which must not forge a record in the Git worktree list.
+8. A dirty checkout, removed only when `force` is given, with the uncommitted work left alone until
+   then.
+9. A call from a subdirectory of the repository.
+10. A call from inside a linked worktree, which must still refuse a path in any checkout.
+11. A checkout with no workspace, opened by path and then reported as already open.
+12. Two creates of one branch at once, leaving exactly one worktree.
+13. An aborted call, which must change nothing.
+14. A `label` and a `focus` choice arriving at Herdr, and `focus` staying off by default.
+15. The stub answering with every field the parsers read from Herdr.
 
 The stub's own behaviour is not the contract. After changing anything about argument construction,
-run the extension against a real Herdr session as well, from a pane where `HERDR_ENV` is `1`.
+run the extension against a real Herdr session as well, from a pane where `HERDR_ENV` is `1`. After
+a Herdr upgrade, re-record the responses in `test/fixtures/herdr-responses.mjs`; its header lists
+the commands. A renamed field then fails the response tests instead of only failing in production.
 
 ## Testing against a real host
 

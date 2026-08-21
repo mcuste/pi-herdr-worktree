@@ -8,6 +8,7 @@ import {
   MAX_LABEL_LENGTH,
   MAX_PATH_LENGTH,
   MAX_WORKSPACE_ID_LENGTH,
+  MIN_WORKSPACE_ID_LENGTH,
   type ParsedAbsolutePath,
   type ParsedArgumentValue,
   type ParsedBase,
@@ -101,9 +102,9 @@ const HerdrWorktreeParameters = Type.Union([
     {
       operation: Type.Literal("remove"),
       workspace_id: Type.String({
-        minLength: 2,
+        minLength: MIN_WORKSPACE_ID_LENGTH,
         maxLength: MAX_WORKSPACE_ID_LENGTH,
-        description: "Herdr workspace id of the worktree workspace to remove, such as `w4`.",
+        description: "Herdr workspace id of the worktree workspace to remove, such as `wG`.",
       }),
       force: Type.Optional(
         Type.Boolean({
@@ -642,17 +643,21 @@ function isInside(directory: string, path: string): boolean {
 }
 
 /**
- * A new checkout must not land inside its own repository, and must not overwrite files. Git
- * refuses the second case too, but only after Herdr made the workspace for it.
+ * Git refuses to overwrite files too, but only after Herdr made the workspace for it. The tool may
+ * run from a linked worktree, where the main checkout is not the root Git reported, so every
+ * registered checkout is checked and not only that root.
  */
 async function assertCheckoutPathAvailable(
   path: ParsedAbsolutePath,
   repository: GitRepository,
+  existing: readonly GitWorktreeEntry[],
 ): Promise<void> {
-  for (const [directory, label] of [
+  const directories: readonly (readonly [string, string])[] = [
     [repository.root, "repository"],
     [repository.gitDir, "Git directory"],
-  ] as const) {
+    ...existing.map((entry) => [entry.path, "worktree"] as const),
+  ];
+  for (const [directory, label] of directories) {
     if (isInside(directory, path)) {
       throw new Error(
         `path ${JSON.stringify(path)} is inside the ${label} at ${JSON.stringify(directory)}. Create the worktree outside it.`,
@@ -741,7 +746,7 @@ export function registerHerdrWorktreeTools(
               );
             }
             if (operation.path) {
-              await assertCheckoutPathAvailable(operation.path, capability.repository);
+              await assertCheckoutPathAvailable(operation.path, capability.repository, existing);
             }
 
             const options: HerdrOption[] = [
