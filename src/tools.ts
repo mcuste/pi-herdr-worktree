@@ -57,7 +57,7 @@ const BranchName = Type.String({
 const CheckoutPath = Type.String({
   minLength: 1,
   maxLength: MAX_PATH_LENGTH,
-  description: "Absolute path of the worktree checkout.",
+  description: "Absolute path of the worktree checkout. Omit to let Herdr choose its default path.",
 });
 
 const WorkspaceLabel = Type.String({
