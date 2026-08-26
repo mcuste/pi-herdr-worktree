@@ -81,11 +81,15 @@
   "pi": {
     "extensions": [
       "./src/index.ts"
-    ]
+    ],
+    "video": "https://cdn.jsdelivr.net/gh/mcuste/pi-herdr-worktree@main/docs/demo/pi-worktree-demo.mp4",
+    "image": "https://cdn.jsdelivr.net/gh/mcuste/pi-herdr-worktree@main/docs/demo/pi-worktree-preview.png"
   },
   "omp": {
     "extensions": [
       "./src/index.ts"
-    ]
+    ],
+    "video": "https://cdn.jsdelivr.net/gh/mcuste/pi-herdr-worktree@main/docs/demo/pi-worktree-demo.mp4",
+    "image": "https://cdn.jsdelivr.net/gh/mcuste/pi-herdr-worktree@main/docs/demo/pi-worktree-preview.png"
   }
 }

@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- A preview video and image for the Pi package gallery.
+
+### Changed
+
+- The demo runs Oh My Pi with the local user configuration.
+
 ## [0.1.2] - 2026-08-23
 
 ### Added

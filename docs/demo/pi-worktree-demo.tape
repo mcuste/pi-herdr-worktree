@@ -1,20 +1,23 @@
 Output docs/demo/pi-worktree-demo.gif
+Output docs/demo/pi-worktree-demo.mp4
 
 Set FontSize 18
-Set Width 1200
-Set Height 720
+Set Width 1600
+Set Height 1080
 Set TypingSpeed 20ms
-Set Theme "Catppuccin Frappe"
 
 Type "./docs/demo/start-pi-worktree-demo.sh"
 Enter
-Sleep 3s
+Sleep 6s
+
 Type "Create a Git worktree for a feature branch named demo/pi-worktree based on main."
 Enter
-Sleep 11s
+Sleep 25s
+
 Type "Show all Git worktrees for this repository."
 Enter
-Sleep 9s
+Sleep 20s
+
 Ctrl+C
 Sleep 1s
 Ctrl+D

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-fixture="/Users/mcuste/pi-herdr-worktree-demo"
+fixture="$HOME/pi-herdr-worktree-demo"
 if [[ -e "$fixture" ]]; then
   printf 'Demo fixture already exists: %s\n' "$fixture" >&2
   exit 1
@@ -37,7 +37,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT HUP TERM
 
-for command in git herdr pi; do
+for command in git herdr omp; do
   command -v "$command" >/dev/null || {
     printf 'Missing required command: %s\n' "$command" >&2
     exit 1
@@ -56,9 +56,8 @@ printf '# Pi worktree demo\n' >"$fixture/README.md"
 git -C "$fixture" add README.md
 git -C "$fixture" commit --quiet -m "Initial fixture"
 
-printf '\n== Pi starts with only the Herdr worktree extension loaded ==\n\n'
 cd "$fixture"
-pi \
-  --no-extensions \
+omp \
   --extension "$project_root/src/index.ts" \
-  --no-session
+  --no-session \
+  --auto-approve

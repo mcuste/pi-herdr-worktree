@@ -159,7 +159,10 @@ credential. The test suite runs in the separate verify job, which has no token.
 Publishing to npm is all either ecosystem needs:
 
 - **Pi** lists any package carrying the `pi-package` keyword in its gallery at
-  [pi.dev/packages](https://pi.dev/packages). There is no submission step.
+  [pi.dev/packages](https://pi.dev/packages). There is no submission step. The gallery shows the
+  preview from `pi.video`, or from `pi.image` when no video is set. Both use jsDelivr, because
+  `raw.githubusercontent.com` serves media as `application/octet-stream` and browsers refuse to
+  play it.
 - **Oh My Pi** installs npm packages directly with `omp plugin install`, and reads the catalog at
   `.omp-plugin/marketplace.json` in this repository for `/marketplace add mcuste/pi-herdr-worktree`.
   That catalog tracks the `main` branch; point its `ref` at a tag to pin marketplace users to
